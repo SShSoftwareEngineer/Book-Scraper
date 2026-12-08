@@ -74,7 +74,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   структура), CLAUDE.md обновлены. Проверено: pytest 5 passed, pylint src tests 10/10, mypy чисто,
   `poetry check --lock`. Не проверено: сборка Docker-образа (Docker не запущен).
 
-- [ ] 1.2 Почистить зависимости: убрать `booktype`, `python-dotenv`, принудительную переустановку `redis` в
+- [x] 1.2 Почистить зависимости: убрать `booktype`, `python-dotenv`, принудительную переустановку `redis` в
   Dockerfile и CI (решить конфликт версий через `pyproject.toml`); `requires-python` привести к 3.14; flower и
   dev-группа - что нужно в runtime-образе.
   Обсуждение: (1) `booktype` и `python-dotenv` убираем - решение пользователя; (2) `--force-reinstall redis` когда-то
@@ -82,7 +82,17 @@ PostgreSQL) с тремя рабочими способами запуска: л
   `poetry.lock` сейчас `redis 8.1.0`, `pip check` локально чист. Нужен эксперимент: собрать образ и прогнать CI без
   принудительной переустановки, посмотреть `pip list`/`pip check`; если старая версия вернётся - найти, кто её тянет
   (`pipdeptree -r -p redis`), и решить через `pyproject.toml`; (3) CI не страдает от переноса `flower` в основные
-  зависимости: lint и test ставят все группы, `--without dev` только в Dockerfile.
+  зависимости: lint и test ставят все группы, `--without dev` только в Dockerfile; (4) эксперимент с redis по плану -
+  решение пользователя; перенос `flower` в основные зависимости и `--without dev` в Dockerfile (вариант A вопроса 4) -
+  решение пользователя (подтверждено после реализации).
+  Результат: из `pyproject.toml` убраны `booktype` (вместе с транзитивными django, asgiref, sqlparse, simplejson,
+  setuptools, tomli, async-timeout, exceptiongroup в `poetry.lock`) и `python-dotenv` (остаётся транзитивно через
+  pydantic-settings); `requires-python = ">=3.14,<4.0"`; `flower` перенесён в основные зависимости; Dockerfile ставит
+  `--without dev`; удалены `--force-reinstall redis` в Dockerfile и шаг `Restore clean redis` в CI. Эксперимент: до
+  правки в образе была `redis 8.2.0` (принудительная переустановка ставила последнюю, а не версию из лока), после -
+  `redis 8.1.0` из `poetry.lock`, `pip check` чисто, в образе нет pylint/pytest/mypy. Конфликта `kombu[redis]` нет, т.к.
+  extra не подключён. Проверено: pytest 5 passed, pylint 10/10, mypy чисто, `poetry check --lock`. Не проверено: CI на
+  GitHub (будет видно в PR; если там снова окажется старый redis - искать виновника через `pipdeptree -r -p redis`).
 
 - [ ] 1.3 Вынести установку политики event loop для Windows (сейчас повторяется в трёх файлах) в одно место.
   Обсуждение: (1) вариант A - функция в отдельном модуле (`_compat.py`), вызывается из `book_scraper/__init__.py`;

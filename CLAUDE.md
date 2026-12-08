@@ -9,7 +9,7 @@ Scraper for https://books.toscrape.com built on Playwright + Celery + Redis + Po
 ## Commands
 
 ```powershell
-poetry install                         # incl. dev group (flower, pylint, mypy, pytest)
+poetry install                         # incl. dev group (pylint, mypy, pytest); flower is a main dependency
 poetry run pytest                      # all tests
 poetry run pytest tests/test_tasks.py::test_bulk_save_to_db_skips_invalid_json   # single test
 poetry run pylint .                    # CI runs this on the whole repo
@@ -40,7 +40,7 @@ Things that are easy to get wrong:
 - **Configuration** lives only in `config.py` (pydantic-settings, reads `.env`/env vars). Settings classes use env prefixes `DB_`, `REDIS_`, `LOG_LEVEL_`; `ScraperSettings` has no prefix (`BASE_URL`, `BATCH_SIZE`, `COLLECT_INTERVAL`, `MAX_RETRIES`, `WORKER_COUNT`, ...) and `MAX_PAGE_PER_CATEGORY` maps to `max_pages`. `const` is an alias of `scraper_settings`. CSS selectors are in the `Selectors` dataclass.
 - **DB schema** is created lazily inside `DatabaseTask.db_cursor` (`CREATE TABLE IF NOT EXISTS books`); there are no migrations yet. `price`/`rating` are stored as strings.
 - **Docker.** `Dockerfile` has stages `builder` → `runtime-base` (beat, flower) → `runtime-heavy` (worker, scraper; adds Chromium). `docker-compose.yml` bind-mounts `.:/app` over the image and passes values via `.env`; compose requires `REGISTRY`, `IMAGE_NAME` and the `REDIS_*_DB`, `DB_*`, `LOG_LEVEL_*` variables to be defined.
-- **CI** (`.github/workflows/ci-cd.yaml`): lint (pylint, mypy, `poetry check --lock`) → pytest → build/push four GHCR images (only on main/master or release). Both CI and Dockerfile force-reinstall `redis` after `poetry install`.
+- **CI** (`.github/workflows/ci-cd.yaml`): lint (pylint, mypy, `poetry check --lock`) → pytest → build/push four GHCR images (only on main/master or release). Images are built with `poetry install --without dev`; `redis` comes from `poetry.lock` (no forced reinstall).
 
 ## Tests
 

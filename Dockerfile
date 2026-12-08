@@ -15,16 +15,13 @@ COPY pyproject.toml poetry.lock* ./
 
 # Create virtual environment and install dependencies
 RUN poetry config virtualenvs.in-project true && \
-    poetry install --no-interaction --no-ansi --no-root && \
+    poetry install --no-interaction --no-ansi --no-root --without dev && \
     rm -rf /root/.cache/pip
 
 # Copy the package sources and install the project itself (adds the book-scraper commands to the venv)
 COPY src ./src
-RUN poetry install --no-interaction --no-ansi && \
+RUN poetry install --no-interaction --no-ansi --without dev && \
     rm -rf /root/.cache/pip
-
-# Force reinstall redis to ensure compatibility with the latest version
-RUN poetry run pip install --force-reinstall redis
 
 # ==========================================
 # Stage 2: Base Runtime (for Beat and Flower)
