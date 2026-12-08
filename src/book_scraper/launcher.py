@@ -12,7 +12,7 @@ from pathlib import Path
 
 from redis.exceptions import ConnectionError as RedisConnectionError  # pylint: disable=import-error
 import redis  # pylint: disable=import-error
-from config import redis_settings, logging_settings, flower_settings, const
+from book_scraper.config import redis_settings, logging_settings, flower_settings, scraper_settings
 
 # Create logs directory
 Path('logs').mkdir(exist_ok=True)
@@ -67,7 +67,7 @@ def start_celery_worker(concurrency: int = 4) -> subprocess.Popen | None:
 
     cmd = [
         PYTHON_EXE_PATH, '-m', 'celery',
-        '-A', 'celery_app', 'worker',
+        '-A', 'book_scraper.celery_app', 'worker',
         f'--loglevel={loglevel}',
         f'--concurrency={concurrency}',
         '--pool=threads',  # Explicitly use threads for Windows compatibility
@@ -105,7 +105,7 @@ def start_celery_beat() -> subprocess.Popen | None:
 
     cmd = [
         PYTHON_EXE_PATH, '-m', 'celery',
-        '-A', 'celery_app', 'beat',
+        '-A', 'book_scraper.celery_app', 'beat',
         f'--loglevel={loglevel}',
         '--logfile=logs/beat.log',
         '--scheduler=celery.beat:PersistentScheduler',  # Persistent scheduler
@@ -141,7 +141,7 @@ def start_flower() -> subprocess.Popen | None:
 
     cmd = [
         PYTHON_EXE_PATH, '-m', 'celery',
-        '-A', 'celery_app', 'flower',
+        '-A', 'book_scraper.celery_app', 'flower',
         f'--port={port}',
         f'--loglevel={loglevel}',
     ]
@@ -168,7 +168,7 @@ def run_scraper() -> int:
     Run main book scraper script
 
     Returns:
-        Exit code from book_scraper.py
+        Exit code of the scraper (python -m book_scraper)
     """
     print('\n' + '=' * 70)
     print('Starting book scraper...')
@@ -176,12 +176,12 @@ def run_scraper() -> int:
 
     try:
         result = subprocess.run(
-            [PYTHON_EXE_PATH, 'book_scraper.py'],
+            [PYTHON_EXE_PATH, '-m', 'book_scraper'],
             check=False
         )
         return result.returncode
     except FileNotFoundError as e:
-        print(f"Error: Скрипт 'book_scraper.py' не найден по указанному пути. [{e}]")
+        print(f"Error: Не найден запуск 'python -m book_scraper' по указанному пути. [{e}]")
         return 1
     except PermissionError as err:
         print(f"Error: Нет прав на исполнение процесса. [{err}]")
@@ -249,7 +249,6 @@ def cleanup(_signum=None, _frame=None) -> None:
     print('\nStopping all Docker containers...\n')
     # Останавливаем контейнеры в Docker
     subprocess.run(['docker', 'compose', 'stop'], check=False)
-    # subprocess.run(['docker-compose', 'down'])
     print('\nAll Docker containers stopped')
     print('=' * 70)
     sys.exit(0)
@@ -278,7 +277,7 @@ def main():
             sys.exit(1)
 
         # Step 2: Start Celery services
-        worker_proc = start_celery_worker(concurrency=const.worker_count)
+        worker_proc = start_celery_worker(concurrency=scraper_settings.worker_count)
         if not worker_proc:
             sys.exit(1)
         processes.append(worker_proc)

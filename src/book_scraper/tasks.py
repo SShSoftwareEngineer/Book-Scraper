@@ -12,9 +12,9 @@ from celery import Task  # pylint: disable=import-error
 from playwright.async_api import async_playwright  # pylint: disable=import-error
 import psycopg2  # pylint: disable=import-error
 from psycopg2.extras import Json, execute_batch  # pylint: disable=import-error
-from celery_app import app, cache
-from config import const, db_settings
-from parsers import parse_book_page
+from book_scraper.celery_app import app, cache
+from book_scraper.config import scraper_settings, db_settings
+from book_scraper.parsers import parse_book_page
 
 # Thread-local storage for Playwright instances (one per thread)
 _thread_local = threading.local()
@@ -168,7 +168,7 @@ async def scrape_book_with_browser(url: str, worker_id: str) -> dict | None:
     return result
 
 
-@app.task(bind=True, max_retries=const.max_retries, default_retry_delay=5)
+@app.task(bind=True, max_retries=scraper_settings.max_retries, default_retry_delay=5)
 def parse_book(self, url: str):
     """
     Parse single book and store result in Redis cache
@@ -298,7 +298,7 @@ def collect_and_save() -> list[str]:
     task_ids = [key.split(':')[1] for key in book_keys]
 
     # Split into batches
-    batch_size = const.batch_size
+    batch_size = scraper_settings.batch_size
     batches = [task_ids[i:i + batch_size] for i in range(0, len(task_ids), batch_size)]
 
     print(f'Collecting {len(task_ids)} books in {len(batches)} batches')
@@ -309,7 +309,3 @@ def collect_and_save() -> list[str]:
         result = bulk_save_to_db.delay(batch)
         batch_task_ids.append(result.id)
     return batch_task_ids
-
-
-if __name__ == '__main__':
-    pass

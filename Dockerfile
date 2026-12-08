@@ -15,11 +15,13 @@ COPY pyproject.toml poetry.lock* ./
 
 # Create virtual environment and install dependencies
 RUN poetry config virtualenvs.in-project true && \
-    poetry install --no-interaction --no-ansi --no-root && \
+    poetry install --no-interaction --no-ansi --no-root --without dev && \
     rm -rf /root/.cache/pip
 
-# Force reinstall redis to ensure compatibility with the latest version
-RUN poetry run pip install --force-reinstall redis
+# Copy the package sources and install the project itself (adds the book-scraper commands to the venv)
+COPY src ./src
+RUN poetry install --no-interaction --no-ansi --without dev && \
+    rm -rf /root/.cache/pip
 
 # ==========================================
 # Stage 2: Base Runtime (for Beat and Flower)
@@ -75,13 +77,13 @@ RUN apt-get update && \
 # Switch back to appuser
 USER appuser
 
-# Default command: run the launcher
-CMD ["python", "book_scraper.py"]
+# Default command: run the scraper
+CMD ["book-scraper"]
 
 
 # Available commands:
-# docker run ... python run.py                    # Run full system
-# docker run ... celery -A celery_app worker      # Run only worker
-# docker run ... celery -A celery_app beat        # Run only beat
-# docker run ... celery -A celery_app flower      # Run only flower
-# docker run ... python book_scraper.py           # Run scraper only
+# docker run ... book-scraper-local                # Run full system (local launcher)
+# docker run ... celery -A book_scraper.celery_app worker      # Run only worker
+# docker run ... celery -A book_scraper.celery_app beat        # Run only beat
+# docker run ... celery -A book_scraper.celery_app flower      # Run only flower
+# docker run ... book-scraper                      # Run scraper only

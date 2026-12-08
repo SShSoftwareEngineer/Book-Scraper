@@ -4,22 +4,22 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Scraper for https://books.toscrape.com built on Playwright + Celery + Redis + PostgreSQL. It started as a test task and grew Celery, Docker and CI/CD layers; the same code is run in three ways: locally (`run.py`), in Docker Compose, and in GitHub Actions. Keep all three working. Python 3.14, dependencies managed by Poetry. The flat layout (modules in the repo root, imported as `from tasks import ...`) is current; `pyproject.toml` sets `pythonpath = ["."]` for pytest.
+Scraper for https://books.toscrape.com built on Playwright + Celery + Redis + PostgreSQL. It started as a test task and grew Celery, Docker and CI/CD layers; the same code is run in three ways: locally (`book-scraper-local`), in Docker Compose, and in GitHub Actions. Keep all three working. Python 3.14, dependencies managed by Poetry. The package lives in `src/book_scraper/` (src layout, absolute imports such as `from book_scraper.tasks import ...`); `pyproject.toml` sets `pythonpath = ["src"]` for pytest and declares the console scripts `book-scraper` (`cli.main`) and `book-scraper-local` (`launcher.main`). `python -m book_scraper` also runs the scraper.
 
 ## Commands
 
 ```powershell
-poetry install                         # incl. dev group (flower, pylint, mypy, pytest)
+poetry install                         # incl. dev group (pylint, mypy, pytest); flower is a main dependency
 poetry run pytest                      # all tests
 poetry run pytest tests/test_tasks.py::test_bulk_save_to_db_skips_invalid_json   # single test
 poetry run pylint .                    # CI runs this on the whole repo
 poetry run mypy .                      # CI runs this too (python_version 3.14)
 
 cp .env.example .env                   # then fill in values (all keys are empty by default)
-poetry run python run.py               # local: checks Redis, starts worker+beat+flower, runs scraper, then stops everything
-docker compose up -d --build           # full stack; `scraper` service runs book_scraper.py once
-poetry run python book_scraper.py [--loglevel DEBUG] [--logfile logs/scraper.log]   # scraper only (worker must be running)
-poetry run celery -A celery_app worker --pool=threads --concurrency=3 --loglevel=INFO
+poetry run book-scraper-local            # local: checks Redis, starts worker+beat+flower, runs scraper, then stops everything
+docker compose up -d --build           # full stack; `scraper` service runs `book-scraper` once
+poetry run book-scraper [--loglevel DEBUG] [--logfile logs/scraper.log]   # scraper only (worker must be running)
+poetry run celery -A book_scraper.celery_app worker --pool=threads --concurrency=3 --loglevel=INFO
 ```
 
 Redis must be reachable (`docker run -d -p 6379:6379 --name redis-book-scraper redis:8-alpine`); PostgreSQL is needed for the DB write phase (compose maps it to host port 5433).
@@ -28,19 +28,19 @@ Redis must be reachable (`docker run -d -p 6379:6379 --name redis-book-scraper r
 
 Pipeline, spread across several files:
 
-1. `book_scraper.py` (entry point) calls `parsers.book_urls_parser()`, which drives Playwright through the catalogue pagination (`MAX_PAGE_PER_CATEGORY` limits pages) and returns book URLs.
+1. `cli.py` (entry point, `book-scraper`) calls `parsers.book_urls_parser()`, which drives Playwright through the catalogue pagination (`MAX_PAGE_PER_CATEGORY` limits pages) and returns book URLs.
 2. Each URL becomes a `tasks.parse_book` Celery task. A worker thread scrapes the page with `parsers.parse_book_page` and stores the JSON in the Redis **cache DB** under `book:<celery task id>` (TTL 3600 s). The cache key is the task id, not the URL.
-3. `tasks.collect_and_save` scans `book:*`, splits the ids into `BATCH_SIZE` chunks and queues `tasks.bulk_save_to_db` per chunk, which does `INSERT ... ON CONFLICT (url) DO NOTHING` into `books` and deletes the cache keys. It runs from Celery Beat every `COLLECT_INTERVAL` seconds and is also called explicitly at the end of `book_scraper.py`.
-4. `celery_app.py` configures Celery and also exposes the shared `cache` Redis client. Redis uses three logical DBs: broker (0), result backend (1), cache (2).
+3. `tasks.collect_and_save` (Celery name `book_scraper.tasks.collect_and_save`) scans `book:*`, splits the ids into `BATCH_SIZE` chunks and queues `tasks.bulk_save_to_db` per chunk, which does `INSERT ... ON CONFLICT (url) DO NOTHING` into `books` and deletes the cache keys. It runs from Celery Beat every `COLLECT_INTERVAL` seconds and is also called explicitly at the end of `cli.py`.
+4. `celery_app.py` (`book_scraper.celery_app`) configures Celery and also exposes the shared `cache` Redis client. Redis uses three logical DBs: broker (0), result backend (1), cache (2).
 
 Things that are easy to get wrong:
 
 - **Threads pool + asyncio.** Workers use `--pool=threads`. Each thread keeps its own Playwright browser/context in `tasks._thread_local` and its own event loop (`get_event_loop()`); `parse_book` drives the async scraper with `loop.run_until_complete`. Don't share Playwright objects between threads.
-- **Windows event loop policy** (`WindowsProactorEventLoopPolicy`) is set at import time at the top of `celery_app.py`, `parsers.py` and `book_scraper.py`, before any async code. Keep it ahead of Playwright imports (hence the `wrong-import-position` pylint disables).
-- **Configuration** lives only in `config.py` (pydantic-settings, reads `.env`/env vars). Settings classes use env prefixes `DB_`, `REDIS_`, `LOG_LEVEL_`; `ScraperSettings` has no prefix (`BASE_URL`, `BATCH_SIZE`, `COLLECT_INTERVAL`, `MAX_RETRIES`, `WORKER_COUNT`, ...) and `MAX_PAGE_PER_CATEGORY` maps to `max_pages`. `const` is an alias of `scraper_settings`. CSS selectors are in the `Selectors` dataclass.
+- **Windows event loop policy** (`WindowsProactorEventLoopPolicy`) and the Celery env var `FORKED_BY_MULTIPROCESSING` are set once in `book_scraper/__init__.py` through `book_scraper/_compat.py`, so any import of the package applies them before async code or Playwright. Do not remove the policy: the Celery CLI imports tornado (via flower), which switches Windows to the Selector loop, and Playwright then fails with `NotImplementedError` in worker threads.
+- **Configuration** lives only in `config.py` (pydantic-settings, reads `.env`/env vars). Settings classes use env prefixes `DB_`, `REDIS_`, `LOG_LEVEL_`; `ScraperSettings` has no prefix (`BASE_URL`, `BATCH_SIZE`, `COLLECT_INTERVAL`, `MAX_RETRIES`, `WORKER_COUNT`, ...) and `MAX_PAGE_PER_CATEGORY` maps to `max_pages`. CSS selectors are in the `Selectors` dataclass.
 - **DB schema** is created lazily inside `DatabaseTask.db_cursor` (`CREATE TABLE IF NOT EXISTS books`); there are no migrations yet. `price`/`rating` are stored as strings.
 - **Docker.** `Dockerfile` has stages `builder` → `runtime-base` (beat, flower) → `runtime-heavy` (worker, scraper; adds Chromium). `docker-compose.yml` bind-mounts `.:/app` over the image and passes values via `.env`; compose requires `REGISTRY`, `IMAGE_NAME` and the `REDIS_*_DB`, `DB_*`, `LOG_LEVEL_*` variables to be defined.
-- **CI** (`.github/workflows/ci-cd.yaml`): lint (pylint, mypy, `poetry check --lock`) → pytest → build/push four GHCR images (only on main/master or release). Both CI and Dockerfile force-reinstall `redis` after `poetry install`.
+- **CI** (`.github/workflows/ci-cd.yaml`): lint (pylint, mypy, `poetry check --lock`) → pytest → build/push four GHCR images (only on main/master or release). Images are built with `poetry install --without dev`; `redis` comes from `poetry.lock` (no forced reinstall).
 
 ## Tests
 
@@ -82,7 +82,7 @@ Things that are easy to get wrong:
 
 ## Git, language and format
 - Each stage is done in its own chat and its own branch named `<type>/stage-<N>-<slug>` (e.g.
-  `refactor/stage-1-package-layout`), created from a fresh `main`; the full list is in `ROADMAP.md` item 0.1.
+  `refactor/stage-1-package-layout`), created from a fresh `main`; the full list is in item 0.1 of `docs/archive/stage-0-preparation.md`.
 - The user works with git: a branch per stage, a PR, after merging `git switch main`, `git pull`,
   `git branch -d`, `git fetch --prune`. Provide the needed information and a commit message, including for
   documentation-only changes. "Let's commit" = commit message text only.
@@ -96,6 +96,6 @@ Things that are easy to get wrong:
 ## Key facts
 - Code comments and docstrings are bilingual (EN / RU): keep this style, PEP 8, line length 120. Docstrings use Google
   style: the EN line comes first with the RU line directly under it (no blank line), then Google sections
-  (`Args:`, `Returns:`, `Attributes:`) once, in English. `#` comments follow the same EN-then-RU pair. Samples: ROADMAP 0.3.
+  (`Args:`, `Returns:`, `Attributes:`) once, in English. `#` comments follow the same EN-then-RU pair. Samples: item 0.3 of `docs/archive/stage-0-preparation.md`.
 - Planned next: SQLAlchemy is only a prospective decision (see "Перспективные решения" in `ROADMAP.md`); the DB layer is
   currently raw `psycopg2`.

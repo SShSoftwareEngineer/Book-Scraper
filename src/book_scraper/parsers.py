@@ -7,22 +7,9 @@ book_parser(page, url: str, worker_id: int) -> dict | None: function for parsing
 """
 
 import asyncio
-import platform
-
-# Установить политику перед созданием loop
-if platform.system() in ['Windows', 'win32']:
-    # TODO: Windows async subprocess support - deprecated since Python 3.14; will be removed in Python 3.16.
-    # Remove when Playwright supports Windows without ProactorEventLoopPolicy
-    import warnings
-
-    with warnings.catch_warnings():  # type: ignore
-        warnings.simplefilter("ignore", category=DeprecationWarning)
-        # pylint: disable=deprecated-class
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore[attr-defined]
-
-import http  # pylint: disable=wrong-import-position
-from playwright.async_api import async_playwright  # pylint: disable=wrong-import-position, disable=import-error
-from config import const, selectors  # pylint: disable=wrong-import-position
+import http
+from playwright.async_api import async_playwright  # pylint: disable=import-error
+from book_scraper.config import scraper_settings, selectors
 
 
 # pylint: disable=too-many-locals
@@ -64,7 +51,7 @@ async def parse_book_page(page, url: str, worker_id: str) -> dict | None:
                 # Image URL
                 image_url = await page.locator(selectors.image_url).get_attribute('src')
                 if image_url:
-                    image_url = f'{const.base_url}{image_url.lstrip("../")}'
+                    image_url = f'{scraper_settings.base_url}{image_url.lstrip("../")}'
                 # Description
                 description_elem = page.locator(selectors.description)
                 description = await description_elem.inner_text() if await description_elem.count() > 0 else ""
@@ -112,7 +99,7 @@ async def book_urls_parser_async() -> list[str]:
         browser = await pw.chromium.launch(headless=True, args=['--disable-dev-shm-usage'])
 
         page = await browser.new_page()
-        await page.goto(const.base_url)
+        await page.goto(scraper_settings.base_url)
 
         current_page = 1
         while True:
@@ -123,7 +110,7 @@ async def book_urls_parser_async() -> list[str]:
             book_urls.extend(page_urls)
             # Check for next page
             next_button = page.locator(selectors.next_page)
-            if current_page == const.max_pages or await next_button.count() == 0:
+            if current_page == scraper_settings.max_pages or await next_button.count() == 0:
                 break
             # Go to next page
             await next_button.click()
@@ -142,7 +129,3 @@ async def book_urls_parser_async() -> list[str]:
 def book_urls_parser() -> list[str]:
     """Sync wrapper for book_urls_parser_async"""
     return asyncio.run(book_urls_parser_async())
-
-
-if __name__ == '__main__':
-    pass

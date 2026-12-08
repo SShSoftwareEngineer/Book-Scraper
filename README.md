@@ -77,16 +77,16 @@ cp .env.example .env
 docker run -d -p 6379:6379 --name redis-book-scraper redis:8-alpine
 
 # Terminal 1: Celery Worker
-poetry run celery -A celery_app worker --loglevel=INFO --pool=threads
+poetry run celery -A book_scraper.celery_app worker --loglevel=INFO --pool=threads
 
 # Terminal 2: Celery Beat (optional)
-poetry run celery -A celery_app beat --loglevel=INFO
+poetry run celery -A book_scraper.celery_app beat --loglevel=INFO
 
 # Terminal 3: Flower UI (optional)
-poetry run flower -A celery_app --port=5555
+poetry run flower -A book_scraper.celery_app --port=5555
 
 # Terminal 4: Run scraper
-poetry run python book_scraper.py
+poetry run book-scraper
 ```
 
 ### Docker Compose (Full Stack)
@@ -108,7 +108,7 @@ docker compose down
 ## 📊 How It Works
 
 1. **URL Extraction Phase**
-   - `book_scraper.py` extracts book URLs from website
+   - `book_scraper.cli` extracts book URLs from website
    - Uses async Playwright for fast parallel scraping
    
 2. **Task Distribution Phase**
@@ -181,12 +181,14 @@ Stage 3: Heavy
 
 ```
 book-scraper/
-├── book_scraper.py          # Main entry point
-├── run.py                   # Local launcher
-├── celery_app.py            # Celery configuration
-├── tasks.py                 # Celery task definitions
-├── parsers.py               # Book parsing logic (async)
-├── config.py                # Pydantic settings
+├── src/book_scraper/
+│   ├── cli.py               # Scraper entry point (book-scraper)
+│   ├── launcher.py          # Local launcher (book-scraper-local)
+│   ├── celery_app.py        # Celery configuration
+│   ├── tasks.py             # Celery task definitions
+│   ├── parsers.py           # Book parsing logic (async)
+│   └── config.py            # Pydantic settings
+├── tests/                   # Tests
 ├── pyproject.toml           # Poetry dependencies
 ├── Dockerfile               # Multi-stage build
 ├── docker-compose.yml       # Local deployment

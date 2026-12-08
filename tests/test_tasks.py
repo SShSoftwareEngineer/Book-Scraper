@@ -7,9 +7,8 @@ batching mechanics, and PostgreSQL database persistence in the task's module.
 import json
 from types import SimpleNamespace
 
-import tasks
+from book_scraper import tasks
 
-# from config import const, db_settings, redis_settings, logging_settings, flower_settings, selectors
 
 EXECUTE_BATCH = 'execute_batch'
 DB_CURSOR = '_db_cursor'
@@ -121,7 +120,7 @@ def test_collect_and_save_splits_task_ids_into_configured_batches(monkeypatch):
         return SimpleNamespace(id=f'batch-{len(submitted_batches)}')
 
     monkeypatch.setattr(tasks, 'cache', FakeCache(keys=['book:1', 'book:2', 'book:3']))
-    monkeypatch.setattr(tasks.const, 'batch_size', 2)
+    monkeypatch.setattr(tasks.scraper_settings, 'batch_size', 2)
     delay_method = 'delay'
     monkeypatch.setattr(tasks.bulk_save_to_db, delay_method, fake_delay)
 

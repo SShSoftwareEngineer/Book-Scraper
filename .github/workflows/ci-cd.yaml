@@ -88,9 +88,6 @@ jobs:
       - name: Install Playwright Browsers
         run: poetry run playwright install --with-deps chromium
 
-      - name: Restore clean redis
-        run: poetry run pip install --force-reinstall --no-deps redis==8.1.0
-
       - name: Run Pytest
         run: poetry run pytest
 

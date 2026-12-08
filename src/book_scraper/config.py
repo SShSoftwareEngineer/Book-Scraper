@@ -96,9 +96,3 @@ redis_settings = RedisSettings()
 logging_settings = LoggingSettings()
 flower_settings = FlowerSettings()
 selectors = Selectors()
-
-# Alias for backward compatibility
-const: ScraperSettings = scraper_settings
-
-if __name__ == '__main__':
-    pass

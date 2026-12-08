@@ -3,38 +3,21 @@ Celery application configuration optimized for Windows + async Playwright
 Uses Pydantic BaseSettings for environment variables
 """
 
-import os
-import asyncio
 import platform
 
-# CRITICAL: Set event loop policy BEFORE any Playwright imports
-if platform.system() in ['Windows', 'win32']:
-    # TODO: Windows async subprocess support - deprecated since Python 3.14; will be removed in Python 3.16.
-    # Remove when Playwright supports Windows without ProactorEventLoopPolicy
-    import warnings
-
-    with warnings.catch_warnings():  # type: ignore
-        warnings.simplefilter("ignore", category=DeprecationWarning)
-        # pylint: disable=deprecated-class
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore[attr-defined]
-
-from celery import Celery  # pylint: disable=wrong-import-position, disable=import-error
-import redis  # pylint: disable=wrong-import-position, disable=import-error
-from config import redis_settings, scraper_settings  # pylint: disable=wrong-import-position
+from celery import Celery  # pylint: disable=import-error
+import redis  # pylint: disable=import-error
+from book_scraper.config import redis_settings, scraper_settings
 
 # Initialize Celery app
 app = Celery('book_scraper')
-
-# Windows-specific configuration
-if platform.system() in ['Windows', 'win32']:
-    os.environ['FORKED_BY_MULTIPROCESSING'] = '1'
 
 # Main Celery configuration
 app.conf.update(
     # Broker and backend from environment
     broker_url=f'redis://{redis_settings.host}:{redis_settings.port}/{redis_settings.broker_db}',
     result_backend=f'redis://{redis_settings.host}:{redis_settings.port}/{redis_settings.backend_db}',
-    include=['tasks'],
+    include=['book_scraper.tasks'],
 
     # Serialization
     task_serializer='json',
@@ -62,7 +45,7 @@ app.conf.update(
     # Periodic tasks schedule
     beat_schedule={
         'collect-and-save-books': {
-            'task': 'tasks.collect_and_save',
+            'task': 'book_scraper.tasks.collect_and_save',
             'schedule': scraper_settings.collect_interval,
         },
     },
@@ -75,6 +58,3 @@ cache = redis.Redis(
     db=redis_settings.cache_db,
     decode_responses=True  # type: ignore   # Auto decode bytes to strings
 )
-
-if __name__ == '__main__':
-    pass
