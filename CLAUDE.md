@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project
 
-Scraper for https://books.toscrape.com built on Playwright + Celery + Redis + PostgreSQL. It started as a test task and grew Celery, Docker and CI/CD layers; the same code is run in three ways: locally (`run.py`), in Docker Compose, and in GitHub Actions. Keep all three working. Python 3.14, dependencies managed by Poetry. The flat layout (modules in the repo root, imported as `from tasks import ...`) is current; `pyproject.toml` sets `pythonpath = ["."]` for pytest.
+Scraper for https://books.toscrape.com built on Playwright + Celery + Redis + PostgreSQL. It started as a test task and grew Celery, Docker and CI/CD layers; the same code is run in three ways: locally (`book-scraper-local`), in Docker Compose, and in GitHub Actions. Keep all three working. Python 3.14, dependencies managed by Poetry. The package lives in `src/book_scraper/` (src layout, absolute imports such as `from book_scraper.tasks import ...`); `pyproject.toml` sets `pythonpath = ["src"]` for pytest and declares the console scripts `book-scraper` (`cli.main`) and `book-scraper-local` (`launcher.main`). `python -m book_scraper` also runs the scraper.
 
 ## Commands
 
@@ -16,10 +16,10 @@ poetry run pylint .                    # CI runs this on the whole repo
 poetry run mypy .                      # CI runs this too (python_version 3.14)
 
 cp .env.example .env                   # then fill in values (all keys are empty by default)
-poetry run python run.py               # local: checks Redis, starts worker+beat+flower, runs scraper, then stops everything
-docker compose up -d --build           # full stack; `scraper` service runs book_scraper.py once
-poetry run python book_scraper.py [--loglevel DEBUG] [--logfile logs/scraper.log]   # scraper only (worker must be running)
-poetry run celery -A celery_app worker --pool=threads --concurrency=3 --loglevel=INFO
+poetry run book-scraper-local            # local: checks Redis, starts worker+beat+flower, runs scraper, then stops everything
+docker compose up -d --build           # full stack; `scraper` service runs `book-scraper` once
+poetry run book-scraper [--loglevel DEBUG] [--logfile logs/scraper.log]   # scraper only (worker must be running)
+poetry run celery -A book_scraper.celery_app worker --pool=threads --concurrency=3 --loglevel=INFO
 ```
 
 Redis must be reachable (`docker run -d -p 6379:6379 --name redis-book-scraper redis:8-alpine`); PostgreSQL is needed for the DB write phase (compose maps it to host port 5433).
@@ -28,15 +28,15 @@ Redis must be reachable (`docker run -d -p 6379:6379 --name redis-book-scraper r
 
 Pipeline, spread across several files:
 
-1. `book_scraper.py` (entry point) calls `parsers.book_urls_parser()`, which drives Playwright through the catalogue pagination (`MAX_PAGE_PER_CATEGORY` limits pages) and returns book URLs.
+1. `cli.py` (entry point, `book-scraper`) calls `parsers.book_urls_parser()`, which drives Playwright through the catalogue pagination (`MAX_PAGE_PER_CATEGORY` limits pages) and returns book URLs.
 2. Each URL becomes a `tasks.parse_book` Celery task. A worker thread scrapes the page with `parsers.parse_book_page` and stores the JSON in the Redis **cache DB** under `book:<celery task id>` (TTL 3600 s). The cache key is the task id, not the URL.
-3. `tasks.collect_and_save` scans `book:*`, splits the ids into `BATCH_SIZE` chunks and queues `tasks.bulk_save_to_db` per chunk, which does `INSERT ... ON CONFLICT (url) DO NOTHING` into `books` and deletes the cache keys. It runs from Celery Beat every `COLLECT_INTERVAL` seconds and is also called explicitly at the end of `book_scraper.py`.
-4. `celery_app.py` configures Celery and also exposes the shared `cache` Redis client. Redis uses three logical DBs: broker (0), result backend (1), cache (2).
+3. `tasks.collect_and_save` (Celery name `book_scraper.tasks.collect_and_save`) scans `book:*`, splits the ids into `BATCH_SIZE` chunks and queues `tasks.bulk_save_to_db` per chunk, which does `INSERT ... ON CONFLICT (url) DO NOTHING` into `books` and deletes the cache keys. It runs from Celery Beat every `COLLECT_INTERVAL` seconds and is also called explicitly at the end of `cli.py`.
+4. `celery_app.py` (`book_scraper.celery_app`) configures Celery and also exposes the shared `cache` Redis client. Redis uses three logical DBs: broker (0), result backend (1), cache (2).
 
 Things that are easy to get wrong:
 
 - **Threads pool + asyncio.** Workers use `--pool=threads`. Each thread keeps its own Playwright browser/context in `tasks._thread_local` and its own event loop (`get_event_loop()`); `parse_book` drives the async scraper with `loop.run_until_complete`. Don't share Playwright objects between threads.
-- **Windows event loop policy** (`WindowsProactorEventLoopPolicy`) is set at import time at the top of `celery_app.py`, `parsers.py` and `book_scraper.py`, before any async code. Keep it ahead of Playwright imports (hence the `wrong-import-position` pylint disables).
+- **Windows event loop policy** (`WindowsProactorEventLoopPolicy`) is set at import time at the top of `celery_app.py`, `parsers.py` and `cli.py`, before any async code. Keep it ahead of Playwright imports (hence the `wrong-import-position` pylint disables).
 - **Configuration** lives only in `config.py` (pydantic-settings, reads `.env`/env vars). Settings classes use env prefixes `DB_`, `REDIS_`, `LOG_LEVEL_`; `ScraperSettings` has no prefix (`BASE_URL`, `BATCH_SIZE`, `COLLECT_INTERVAL`, `MAX_RETRIES`, `WORKER_COUNT`, ...) and `MAX_PAGE_PER_CATEGORY` maps to `max_pages`. `const` is an alias of `scraper_settings`. CSS selectors are in the `Selectors` dataclass.
 - **DB schema** is created lazily inside `DatabaseTask.db_cursor` (`CREATE TABLE IF NOT EXISTS books`); there are no migrations yet. `price`/`rating` are stored as strings.
 - **Docker.** `Dockerfile` has stages `builder` → `runtime-base` (beat, flower) → `runtime-heavy` (worker, scraper; adds Chromium). `docker-compose.yml` bind-mounts `.:/app` over the image and passes values via `.env`; compose requires `REGISTRY`, `IMAGE_NAME` and the `REDIS_*_DB`, `DB_*`, `LOG_LEVEL_*` variables to be defined.

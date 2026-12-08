@@ -7,9 +7,9 @@ batching mechanics, and PostgreSQL database persistence in the task's module.
 import json
 from types import SimpleNamespace
 
-import tasks
+from book_scraper import tasks
 
-# from config import const, db_settings, redis_settings, logging_settings, flower_settings, selectors
+# from book_scraper.config import const, db_settings, redis_settings, logging_settings, flower_settings, selectors
 
 EXECUTE_BATCH = 'execute_batch'
 DB_CURSOR = '_db_cursor'

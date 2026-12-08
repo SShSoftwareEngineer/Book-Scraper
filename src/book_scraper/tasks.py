@@ -12,9 +12,9 @@ from celery import Task  # pylint: disable=import-error
 from playwright.async_api import async_playwright  # pylint: disable=import-error
 import psycopg2  # pylint: disable=import-error
 from psycopg2.extras import Json, execute_batch  # pylint: disable=import-error
-from celery_app import app, cache
-from config import const, db_settings
-from parsers import parse_book_page
+from book_scraper.celery_app import app, cache
+from book_scraper.config import const, db_settings
+from book_scraper.parsers import parse_book_page
 
 # Thread-local storage for Playwright instances (one per thread)
 _thread_local = threading.local()

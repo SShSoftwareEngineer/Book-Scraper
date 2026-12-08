@@ -22,7 +22,7 @@ if platform.system() in ['Windows', 'win32']:
 
 import http  # pylint: disable=wrong-import-position
 from playwright.async_api import async_playwright  # pylint: disable=wrong-import-position, disable=import-error
-from config import const, selectors  # pylint: disable=wrong-import-position
+from book_scraper.config import const, selectors  # pylint: disable=wrong-import-position
 
 
 # pylint: disable=too-many-locals

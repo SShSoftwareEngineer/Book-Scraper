@@ -56,17 +56,44 @@ PostgreSQL) с тремя рабочими способами запуска: л
 
 ## Этап 1. Каркас пакета и конфигурация
 
-- [ ] 1.1 Структура `src/book_scraper/` (`config`, `celery_app`, `parsers`, `tasks`, `cli` - бывший `book_scraper.py`,
+- [x] 1.1 Структура `src/book_scraper/` (`config`, `celery_app`, `parsers`, `tasks`, `cli` - бывший `book_scraper.py`,
   `launcher` - бывший `run.py`), `[project.scripts]` в `pyproject.toml`, обновить импорты и `pythonpath` для pytest.
+  Обсуждение: (1) импорты внутри пакета абсолютные (`from book_scraper.config import ...`) - решение пользователя;
+  (2) консольная команда запуска launcher - `book-scraper-run` (файл модуля `launcher.py`, дефис в имени модуля
+  невозможен) - решение пользователя; (3) Docker: пакет ставится в builder через `poetry install` в два шага
+  (зависимости с `--no-root` ради кэша слоёв, затем пакет) - решение пользователя. Нужно также поднять `poetry-core`
+  в `build-system` до `>=2.0,<3.0` (PEP 621 `[project]` в 1.x не поддерживается), добавить
+  `[tool.poetry] packages = [{include = "book_scraper", from = "src"}]`, имя Celery-задачи в beat-расписании и
+  `include` в `celery_app.py`, команды `-A book_scraper.celery_app` в launcher, compose, Dockerfile, CLAUDE.md.
+  (4) консольные команды: `book-scraper` (cli) и `book-scraper-local` (launcher); добавлен `__main__.py`
+  (`python -m book_scraper`) - решение пользователя.
+  Результат: файлы перенесены `git mv` в `src/book_scraper/` (`cli.py`, `launcher.py`, `__init__.py`, `__main__.py`);
+  импорты абсолютные; Celery-задачи теперь `book_scraper.tasks.*` (beat и `include` обновлены); launcher запускает
+  скрейпер через `python -m book_scraper`; `pyproject.toml`: `poetry-core>=2.0`, `packages` (src), `[project.scripts]`,
+  `pythonpath = ["src"]`; Dockerfile ставит пакет вторым шагом, `CMD ["book-scraper"]`; compose, README (команды и
+  структура), CLAUDE.md обновлены. Проверено: pytest 5 passed, pylint src tests 10/10, mypy чисто,
+  `poetry check --lock`. Не проверено: сборка Docker-образа (Docker не запущен).
 
 - [ ] 1.2 Почистить зависимости: убрать `booktype`, `python-dotenv`, принудительную переустановку `redis` в
   Dockerfile и CI (решить конфликт версий через `pyproject.toml`); `requires-python` привести к 3.14; flower и
   dev-группа - что нужно в runtime-образе.
+  Обсуждение: (1) `booktype` и `python-dotenv` убираем - решение пользователя; (2) `--force-reinstall redis` когда-то
+  добавлен, потому что Docker и CI ставили старый redis; причина в истории не записана (коммит `64092c5`), в
+  `poetry.lock` сейчас `redis 8.1.0`, `pip check` локально чист. Нужен эксперимент: собрать образ и прогнать CI без
+  принудительной переустановки, посмотреть `pip list`/`pip check`; если старая версия вернётся - найти, кто её тянет
+  (`pipdeptree -r -p redis`), и решить через `pyproject.toml`; (3) CI не страдает от переноса `flower` в основные
+  зависимости: lint и test ставят все группы, `--without dev` только в Dockerfile.
 
 - [ ] 1.3 Вынести установку политики event loop для Windows (сейчас повторяется в трёх файлах) в одно место.
+  Обсуждение: (1) вариант A - функция в отдельном модуле (`_compat.py`), вызывается из `book_scraper/__init__.py`;
+  туда же `FORKED_BY_MULTIPROCESSING` - решение пользователя; (2) вариант C (убрать политику совсем) раньше не
+  прошёл; причину не записали - перед реализацией воспроизвести (без политики запустить Playwright в потоке worker),
+  записать ошибку и версию Python в комментарий модуля - решение пользователя («я не против»).
 
 - [ ] 1.4 Убрать мусор: алиас `const`, пустые `if __name__ == '__main__': pass`, устаревшие комментарии/TODO.
   Обновить `CLAUDE.md` под новую структуру.
+  Обсуждение: (1) пустые `if __name__ == '__main__': pass` ни на что не влияют при импорте - убираем; код уровня
+  модуля (настройки, `app`, `cache`) остаётся - решение пользователя.
 
 ## Этап 2. Парсер: корректность и тестируемость
 

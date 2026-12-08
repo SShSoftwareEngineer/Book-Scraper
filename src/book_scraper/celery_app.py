@@ -20,7 +20,7 @@ if platform.system() in ['Windows', 'win32']:
 
 from celery import Celery  # pylint: disable=wrong-import-position, disable=import-error
 import redis  # pylint: disable=wrong-import-position, disable=import-error
-from config import redis_settings, scraper_settings  # pylint: disable=wrong-import-position
+from book_scraper.config import redis_settings, scraper_settings  # pylint: disable=wrong-import-position
 
 # Initialize Celery app
 app = Celery('book_scraper')
@@ -34,7 +34,7 @@ app.conf.update(
     # Broker and backend from environment
     broker_url=f'redis://{redis_settings.host}:{redis_settings.port}/{redis_settings.broker_db}',
     result_backend=f'redis://{redis_settings.host}:{redis_settings.port}/{redis_settings.backend_db}',
-    include=['tasks'],
+    include=['book_scraper.tasks'],
 
     # Serialization
     task_serializer='json',
@@ -62,7 +62,7 @@ app.conf.update(
     # Periodic tasks schedule
     beat_schedule={
         'collect-and-save-books': {
-            'task': 'tasks.collect_and_save',
+            'task': 'book_scraper.tasks.collect_and_save',
             'schedule': scraper_settings.collect_interval,
         },
     },

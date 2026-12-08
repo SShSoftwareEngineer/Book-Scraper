@@ -24,10 +24,10 @@ if platform.system() in ['Windows', 'win32']:
         asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore[attr-defined]
 
 from celery.result import AsyncResult  # pylint: disable=wrong-import-position, import-error, wrong-import-order, ungrouped-imports
-from config import logging_settings, const  # pylint: disable=wrong-import-position
-from parsers import book_urls_parser  # pylint: disable=wrong-import-position
-from tasks import parse_book, collect_and_save  # pylint: disable=wrong-import-position
-from celery_app import app  # pylint: disable=wrong-import-position
+from book_scraper.config import logging_settings, const  # pylint: disable=wrong-import-position
+from book_scraper.parsers import book_urls_parser  # pylint: disable=wrong-import-position
+from book_scraper.tasks import parse_book, collect_and_save  # pylint: disable=wrong-import-position
+from book_scraper.celery_app import app  # pylint: disable=wrong-import-position
 
 logger = logging.getLogger(__name__)
 

@@ -18,6 +18,13 @@ dependencies = [
     "redis (>=8.0.0,<9.0.0)",
 ]
 
+[project.scripts]
+book-scraper = "book_scraper.cli:main"
+book-scraper-local = "book_scraper.launcher:main"
+
+[tool.poetry]
+packages = [{ include = "book_scraper", from = "src" }]
+
 [dependency-groups]
 dev = [
     "pylint (>=4.0.0,<5.0.0)",
@@ -29,11 +36,11 @@ dev = [
 ]
 
 [build-system]
-requires = ["poetry-core>=1.0.0,<2.0.0"]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
 
 [tool.pytest.ini_options]
-pythonpath = ["."]
+pythonpath = ["src"]
 testpaths = ["tests"]
 
 #----- PyLint config -----
