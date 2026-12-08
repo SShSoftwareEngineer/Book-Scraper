@@ -82,7 +82,7 @@ Things that are easy to get wrong:
 
 ## Git, language and format
 - Each stage is done in its own chat and its own branch named `<type>/stage-<N>-<slug>` (e.g.
-  `refactor/stage-1-package-layout`), created from a fresh `main`; the full list is in `ROADMAP.md` item 0.1.
+  `refactor/stage-1-package-layout`), created from a fresh `main`; the full list is in item 0.1 of `docs/archive/stage-0-preparation.md`.
 - The user works with git: a branch per stage, a PR, after merging `git switch main`, `git pull`,
   `git branch -d`, `git fetch --prune`. Provide the needed information and a commit message, including for
   documentation-only changes. "Let's commit" = commit message text only.
@@ -96,6 +96,6 @@ Things that are easy to get wrong:
 ## Key facts
 - Code comments and docstrings are bilingual (EN / RU): keep this style, PEP 8, line length 120. Docstrings use Google
   style: the EN line comes first with the RU line directly under it (no blank line), then Google sections
-  (`Args:`, `Returns:`, `Attributes:`) once, in English. `#` comments follow the same EN-then-RU pair. Samples: ROADMAP 0.3.
+  (`Args:`, `Returns:`, `Attributes:`) once, in English. `#` comments follow the same EN-then-RU pair. Samples: item 0.3 of `docs/archive/stage-0-preparation.md`.
 - Planned next: SQLAlchemy is only a prospective decision (see "Перспективные решения" in `ROADMAP.md`); the DB layer is
   currently raw `psycopg2`.
