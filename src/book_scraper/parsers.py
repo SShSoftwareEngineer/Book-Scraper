@@ -7,22 +7,9 @@ book_parser(page, url: str, worker_id: int) -> dict | None: function for parsing
 """
 
 import asyncio
-import platform
-
-# Установить политику перед созданием loop
-if platform.system() in ['Windows', 'win32']:
-    # TODO: Windows async subprocess support - deprecated since Python 3.14; will be removed in Python 3.16.
-    # Remove when Playwright supports Windows without ProactorEventLoopPolicy
-    import warnings
-
-    with warnings.catch_warnings():  # type: ignore
-        warnings.simplefilter("ignore", category=DeprecationWarning)
-        # pylint: disable=deprecated-class
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore[attr-defined]
-
-import http  # pylint: disable=wrong-import-position
-from playwright.async_api import async_playwright  # pylint: disable=wrong-import-position, disable=import-error
-from book_scraper.config import const, selectors  # pylint: disable=wrong-import-position
+import http
+from playwright.async_api import async_playwright  # pylint: disable=import-error
+from book_scraper.config import const, selectors
 
 
 # pylint: disable=too-many-locals

@@ -94,11 +94,21 @@ PostgreSQL) с тремя рабочими способами запуска: л
   extra не подключён. Проверено: pytest 5 passed, pylint 10/10, mypy чисто, `poetry check --lock`. Не проверено: CI на
   GitHub (будет видно в PR; если там снова окажется старый redis - искать виновника через `pipdeptree -r -p redis`).
 
-- [ ] 1.3 Вынести установку политики event loop для Windows (сейчас повторяется в трёх файлах) в одно место.
+- [x] 1.3 Вынести установку политики event loop для Windows (сейчас повторяется в трёх файлах) в одно место.
   Обсуждение: (1) вариант A - функция в отдельном модуле (`_compat.py`), вызывается из `book_scraper/__init__.py`;
   туда же `FORKED_BY_MULTIPROCESSING` - решение пользователя; (2) вариант C (убрать политику совсем) раньше не
   прошёл; причину не записали - перед реализацией воспроизвести (без политики запустить Playwright в потоке worker),
   записать ошибку и версию Python в комментарий модуля - решение пользователя («я не против»).
+  Результат: проверка воспроизведена на Python 3.14.2 / Windows. Сам по себе Playwright работает и без явной
+  политики (дефолт на Windows уже Proactor, проверено в главном потоке и в рабочем потоке). Но worker без политики
+  падает: `NotImplementedError` в `asyncio.create_subprocess_exec` при запуске драйвера Playwright. Причина: CLI
+  Celery (`celery.bin.celery`) импортирует `tornado` (через flower), а tornado на Windows ставит
+  `WindowsSelectorEventLoopPolicy`; поэтому политику надо ставить уже после этого импорта, то есть при загрузке
+  приложения (`-A book_scraper.celery_app` импортирует пакет). Реализация: `_compat.py`
+  (`is_windows`, `setup_event_loop_policy`, `setup_celery_environment`), вызов из `__init__.py`; дубли в
+  `celery_app.py`, `parsers.py`, `cli.py` и `wrong-import-position` убраны, причина записана комментарием в
+  `_compat.py`. Проверено: pytest 5 passed, pylint 10/10, mypy чисто; worker (threads) на Windows с поднятым Redis
+  обработал `parse_book` без ошибок. Не проверено: Docker (Linux, функции Windows там ничего не делают).
 
 - [ ] 1.4 Убрать мусор: алиас `const`, пустые `if __name__ == '__main__': pass`, устаревшие комментарии/TODO.
   Обновить `CLAUDE.md` под новую структуру.

@@ -6,28 +6,16 @@ to a database. It orchestrates the entire workflow, including URL extraction, ta
 import argparse
 import asyncio
 import logging
-import platform
 import time
 from pathlib import Path
 from celery import current_app
+from celery.result import AsyncResult
 from celery.exceptions import TimeLimitExceeded, SoftTimeLimitExceeded
 
-# CRITICAL: Set event loop policy BEFORE any async code
-if platform.system() in ['Windows', 'win32']:
-    # TODO: Windows async subprocess support - deprecated since Python 3.14; will be removed in Python 3.16.
-    # Remove when Playwright supports Windows without ProactorEventLoopPolicy
-    import warnings
-
-    with warnings.catch_warnings():  # type: ignore
-        warnings.simplefilter("ignore", category=DeprecationWarning)
-        # pylint: disable=deprecated-class
-        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())  # type: ignore[attr-defined]
-
-from celery.result import AsyncResult  # pylint: disable=wrong-import-position, import-error, wrong-import-order, ungrouped-imports
-from book_scraper.config import logging_settings, const  # pylint: disable=wrong-import-position
-from book_scraper.parsers import book_urls_parser  # pylint: disable=wrong-import-position
-from book_scraper.tasks import parse_book, collect_and_save  # pylint: disable=wrong-import-position
-from book_scraper.celery_app import app  # pylint: disable=wrong-import-position
+from book_scraper.config import logging_settings, const
+from book_scraper.parsers import book_urls_parser
+from book_scraper.tasks import parse_book, collect_and_save
+from book_scraper.celery_app import app
 
 logger = logging.getLogger(__name__)
 
