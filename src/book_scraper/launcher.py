@@ -12,7 +12,7 @@ from pathlib import Path
 
 from redis.exceptions import ConnectionError as RedisConnectionError  # pylint: disable=import-error
 import redis  # pylint: disable=import-error
-from book_scraper.config import redis_settings, logging_settings, flower_settings, const
+from book_scraper.config import redis_settings, logging_settings, flower_settings, scraper_settings
 
 # Create logs directory
 Path('logs').mkdir(exist_ok=True)
@@ -249,7 +249,6 @@ def cleanup(_signum=None, _frame=None) -> None:
     print('\nStopping all Docker containers...\n')
     # Останавливаем контейнеры в Docker
     subprocess.run(['docker', 'compose', 'stop'], check=False)
-    # subprocess.run(['docker-compose', 'down'])
     print('\nAll Docker containers stopped')
     print('=' * 70)
     sys.exit(0)
@@ -278,7 +277,7 @@ def main():
             sys.exit(1)
 
         # Step 2: Start Celery services
-        worker_proc = start_celery_worker(concurrency=const.worker_count)
+        worker_proc = start_celery_worker(concurrency=scraper_settings.worker_count)
         if not worker_proc:
             sys.exit(1)
         processes.append(worker_proc)

@@ -58,6 +58,3 @@ cache = redis.Redis(
     db=redis_settings.cache_db,
     decode_responses=True  # type: ignore   # Auto decode bytes to strings
 )
-
-if __name__ == '__main__':
-    pass

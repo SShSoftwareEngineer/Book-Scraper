@@ -12,7 +12,7 @@ from celery import current_app
 from celery.result import AsyncResult
 from celery.exceptions import TimeLimitExceeded, SoftTimeLimitExceeded
 
-from book_scraper.config import logging_settings, const
+from book_scraper.config import logging_settings, scraper_settings
 from book_scraper.parsers import book_urls_parser
 from book_scraper.tasks import parse_book, collect_and_save
 from book_scraper.celery_app import app
@@ -99,7 +99,6 @@ def main():
     logger.info('Sending %s parsing tasks to Celery workers...', len(book_urls))
     tasks = []
     for i, url in enumerate(book_urls, 1):
-        # task = parse_book(url)
         task = parse_book.delay(url)
         tasks.append(task)
         if i % 10 == 0:
@@ -123,7 +122,6 @@ def main():
 
         except Exception as exc:  # pylint: disable=broad-exception-caught
             failed += 1
-            # traceback.print_exc() # полный стек ошибки
             logger.error('Task %s failed: %s', i, str(exc)[:100])
 
     logger.info('Parsing phase complete: %s successful, %s failed', completed, failed)
@@ -148,13 +146,14 @@ def main():
 
     # Дождись завершения flush_task (не полагаясь на beat)
     try:
-        flush_task.get(timeout=const.services_stop_timeout)
+        flush_task.get(timeout=scraper_settings.services_stop_timeout)
         print('Final flush completed')
     except (TimeLimitExceeded, SoftTimeLimitExceeded) as e:
         print(f'⚠️ Task timeout: {e}')
 
     # Ждем завершения всех задач
-    if wait_for_queue_empty(timeout=const.services_stop_timeout, check_interval=const.task_check_timeout):
+    if wait_for_queue_empty(timeout=scraper_settings.services_stop_timeout,
+                            check_interval=scraper_settings.task_check_timeout):
         if Path('/.dockerenv').exists():
             print('\n' + '=' * 70)
             print('✅ SCRAPING DEMONSTRATION COMPLETE')
