@@ -4,8 +4,9 @@ Application configuration using Pydantic v2 BaseSettings
 Reads from .env file and environment variables
 """
 from dataclasses import dataclass
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict  # type: ignore[import-not-found]
+from typing import Annotated, Literal
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict  # type: ignore[import-not-found]
 
 BASE_MODEL_CONFIG: SettingsConfigDict = {
     'env_file': '.env',
@@ -17,8 +18,12 @@ BASE_MODEL_CONFIG: SettingsConfigDict = {
 class ScraperSettings(BaseSettings):
     """ Class for storing project system settings from environment variables """
     base_url: str = Field(default='', description='Base URL for scraping')
-    max_pages: int = Field(default=1, validation_alias='MAX_PAGE_PER_CATEGORY',
-                           description='Maximum pages to scrape per category')
+    max_pages: int | None = Field(default=1, ge=1, validation_alias='MAX_PAGE_PER_CATEGORY',
+                                  description='Maximum pages to scrape per category, None = unlimited')
+    crawl_mode: Literal['categories', 'listing'] = Field(
+        default='listing', description="Crawl mode: 'listing' - one listing from BASE_URL, 'categories' - by category")
+    categories: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, description='Category names to crawl in the categories mode, empty = all categories')
     batch_size: int = Field(default=50, description='Batch size for database writes')
     collect_interval: float = Field(default=60.0, description='Interval between automatic database writes, sec.')
     max_retries: int = Field(default=3, description='Maximum task retries')
@@ -27,6 +32,40 @@ class ScraperSettings(BaseSettings):
     task_check_timeout: float = Field(default=10.0, description='Task completion check timeout, sec.')
 
     model_config = SettingsConfigDict(**BASE_MODEL_CONFIG)
+
+    @field_validator('max_pages', mode='before')
+    @classmethod
+    def _no_limit_to_none(cls, value):
+        """
+        Treat an empty value or 0 as "no limit" (None); other values are validated as usual (>= 1)
+        Пустое значение или 0 означает «без лимита» (None); остальные значения проверяются как обычно (>= 1)
+        """
+        if value is None or str(value).strip() in ('', '0'):
+            return None
+        return value
+
+    @field_validator('crawl_mode', mode='before')
+    @classmethod
+    def _normalize_crawl_mode(cls, value):
+        """
+        Empty value means the default mode; the value is case-insensitive
+        Пустое значение означает режим по умолчанию; регистр значения не важен
+        """
+        if isinstance(value, str):
+            value = value.strip().lower()
+            return value or 'listing'
+        return value
+
+    @field_validator('categories', mode='before')
+    @classmethod
+    def _split_categories(cls, value):
+        """
+        Split a comma-separated string ('Travel, Mystery') into a list of names; empty string -> empty list
+        Разбивает строку через запятую ('Travel, Mystery') на список имён; пустая строка -> пустой список
+        """
+        if isinstance(value, str):
+            return [name.strip() for name in value.split(',') if name.strip()]
+        return value
 
 
 # pylint: disable=too-few-public-methods
@@ -78,7 +117,6 @@ class Selectors:
     """ Class for storing selectors used in the data parsing from environment variables """
     url_containers: str = '.image_container a'
     next_page: str = '.next a'
-    go_to_next_page = 'article.product_pod'
     title: str = 'h1'
     price: str = '.product_main .price_color'
     rating: str = '.product_main .star-rating'
@@ -87,6 +125,7 @@ class Selectors:
     description: str = '#product_description ~ p'
     info_rows: str = 'table.table-striped tr'
     category: str = '.breadcrumb li'
+    categories: str = '.side_categories ul ul li a'
 
 
 # Create instances of settings for use in the project

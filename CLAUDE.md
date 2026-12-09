@@ -28,8 +28,8 @@ Redis must be reachable (`docker run -d -p 6379:6379 --name redis-book-scraper r
 
 Pipeline, spread across several files:
 
-1. `cli.py` (entry point, `book-scraper`) calls `parsers.book_urls_parser()`, which drives Playwright through the catalogue pagination (`MAX_PAGE_PER_CATEGORY` limits pages) and returns book URLs.
-2. Each URL becomes a `tasks.parse_book` Celery task. A worker thread scrapes the page with `parsers.parse_book_page` and stores the JSON in the Redis **cache DB** under `book:<celery task id>` (TTL 3600 s). The cache key is the task id, not the URL.
+1. `cli.py` (entry point, `book-scraper`) calls `parsers.book_urls_parser()`, which drives Playwright through the listing pagination (`goto` by the "next" `href`; `MAX_PAGE_PER_CATEGORY` limits pages per listing) and returns a `models.ListingResult` per listing. `CRAWL_MODE` selects one listing from `BASE_URL` (`listing`, default) or every sidebar category (`categories`, optionally filtered by `CATEGORIES`, falls back to one listing if the site has no categories). A page that still fails after `MAX_RETRIES` retries stops only its own listing (partial URLs and the reason are kept); `cli.py` removes duplicate URLs and logs a summary with a detailed WARNING per problem.
+2. Each URL becomes a `tasks.parse_book` Celery task. A worker thread scrapes the page with `parsers.parse_book_page` (raw fields extracted by one `page.evaluate`, normalized into the pydantic `models.Book`: price `Decimal` + currency code, rating 1..5, availability count) and stores its JSON in the Redis **cache DB** under `book:<celery task id>` (TTL 3600 s). The cache key is the task id, not the URL.
 3. `tasks.collect_and_save` (Celery name `book_scraper.tasks.collect_and_save`) scans `book:*`, splits the ids into `BATCH_SIZE` chunks and queues `tasks.bulk_save_to_db` per chunk, which does `INSERT ... ON CONFLICT (url) DO NOTHING` into `books` and deletes the cache keys. It runs from Celery Beat every `COLLECT_INTERVAL` seconds and is also called explicitly at the end of `cli.py`.
 4. `celery_app.py` (`book_scraper.celery_app`) configures Celery and also exposes the shared `cache` Redis client. Redis uses three logical DBs: broker (0), result backend (1), cache (2).
 
@@ -37,8 +37,8 @@ Things that are easy to get wrong:
 
 - **Threads pool + asyncio.** Workers use `--pool=threads`. Each thread keeps its own Playwright browser/context in `tasks._thread_local` and its own event loop (`get_event_loop()`); `parse_book` drives the async scraper with `loop.run_until_complete`. Don't share Playwright objects between threads.
 - **Windows event loop policy** (`WindowsProactorEventLoopPolicy`) and the Celery env var `FORKED_BY_MULTIPROCESSING` are set once in `book_scraper/__init__.py` through `book_scraper/_compat.py`, so any import of the package applies them before async code or Playwright. Do not remove the policy: the Celery CLI imports tornado (via flower), which switches Windows to the Selector loop, and Playwright then fails with `NotImplementedError` in worker threads.
-- **Configuration** lives only in `config.py` (pydantic-settings, reads `.env`/env vars). Settings classes use env prefixes `DB_`, `REDIS_`, `LOG_LEVEL_`; `ScraperSettings` has no prefix (`BASE_URL`, `BATCH_SIZE`, `COLLECT_INTERVAL`, `MAX_RETRIES`, `WORKER_COUNT`, ...) and `MAX_PAGE_PER_CATEGORY` maps to `max_pages`. CSS selectors are in the `Selectors` dataclass.
-- **DB schema** is created lazily inside `DatabaseTask.db_cursor` (`CREATE TABLE IF NOT EXISTS books`); there are no migrations yet. `price`/`rating` are stored as strings.
+- **Configuration** lives only in `config.py` (pydantic-settings, reads `.env`/env vars). Settings classes use env prefixes `DB_`, `REDIS_`, `LOG_LEVEL_`; `ScraperSettings` has no prefix (`BASE_URL`, `CRAWL_MODE`, `CATEGORIES` (comma-separated string split into a list), `BATCH_SIZE`, `COLLECT_INTERVAL`, `MAX_RETRIES`, `WORKER_COUNT`, ...) and `MAX_PAGE_PER_CATEGORY` maps to `max_pages` (`None` = unlimited, empty or `0`). CSS selectors are in the `Selectors` dataclass.
+- **DB schema** is created lazily inside `DatabaseTask.db_cursor` (`CREATE TABLE IF NOT EXISTS books`); there are no migrations yet. `price`/`rating`/`available` columns are still `VARCHAR` (they receive numeric values cast to strings; `currency` is not stored yet).
 - **Docker.** `Dockerfile` has stages `builder` → `runtime-base` (beat, flower) → `runtime-heavy` (worker, scraper; adds Chromium). `docker-compose.yml` bind-mounts `.:/app` over the image and passes values via `.env`; compose requires `REGISTRY`, `IMAGE_NAME` and the `REDIS_*_DB`, `DB_*`, `LOG_LEVEL_*` variables to be defined.
 - **CI** (`.github/workflows/ci-cd.yaml`): lint (pylint, mypy, `poetry check --lock`) → pytest → build/push four GHCR images (only on main/master or release). Images are built with `poetry install --without dev`; `redis` comes from `poetry.lock` (no forced reinstall).
 
@@ -60,6 +60,12 @@ Things that are easy to get wrong:
 - Do not commit or push: the user commits in PyCharm. At the end of a step give a ready commit message.
 
 ## Discussion process
+- Discuss a stage item by item, in number order, never all items at once. Take one item, discuss it, record the
+  decision in `ROADMAP.md`, and only then move to the next. Do not present proposals for later items of the stage
+  before the current one is settled.
+- When items are interdependent, carry the discussion or its results over explicitly: name the other item by number,
+  record the carried-over decision in both items (or in the one it belongs to, with a reference by number from the
+  other), and say so to the user. Do not silently pre-decide a later item while discussing the current one.
 - User suggestions arrive one at a time: append them to the `ROADMAP.md` item as (1), (2), (3)... Change code only after
   the whole set is agreed.
 - Do not just apply the user's edits: propose alternative ideas with pros and cons for discussion and state your own

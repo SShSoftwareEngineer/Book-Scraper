@@ -13,6 +13,7 @@ from celery.result import AsyncResult
 from celery.exceptions import TimeLimitExceeded, SoftTimeLimitExceeded
 
 from book_scraper.config import logging_settings, scraper_settings
+from book_scraper.models import ListingResult
 from book_scraper.parsers import book_urls_parser
 from book_scraper.tasks import parse_book, collect_and_save
 from book_scraper.celery_app import app
@@ -54,6 +55,51 @@ def configure_logging(loglevel: str, logfile: str | None = None) -> None:
     )
 
 
+def unique_urls(listings: list[ListingResult]) -> tuple[list[str], int]:
+    """
+    Merge URLs of all listings into one list without duplicates (first occurrence wins, order is kept)
+    Объединяет URL всех листингов в один список без дублей (остаётся первое вхождение, порядок сохраняется)
+
+    Args:
+        listings: Crawl results
+
+    Returns:
+        tuple[list[str], int]: Unique URLs and the number of removed duplicates
+    """
+    all_urls = [url for listing in listings for url in listing.urls]
+    unique = list(dict.fromkeys(all_urls))
+    return unique, len(all_urls) - len(unique)
+
+
+def log_listings_summary(listings: list[ListingResult], unique_count: int, duplicates: int) -> None:
+    """
+    Log the crawl result: one INFO line for the successful part, a detailed WARNING for every problem
+    Логирует результат обхода: одна строка INFO по успешной части, подробный WARNING на каждую проблему
+
+    Args:
+        listings: Crawl results
+        unique_count: Number of unique book URLs collected
+        duplicates: Number of duplicate URLs removed
+    """
+    problems = [listing for listing in listings if not listing.complete]
+    for listing in listings:
+        if listing.complete:
+            logger.debug('Listing %s: read completely, %s page(s), %s URLs',
+                         listing.name or listing.start_url, listing.pages_read, len(listing.urls))
+    for listing in problems:
+        label = f'category "{listing.name}"' if listing.name else 'listing'
+        if listing.start_url is None:
+            logger.warning('Problem with %s: %s', label, listing.error)
+            continue
+        logger.warning(
+            'Problem with %s (first page: %s): stopped at page %s (%s) after %s attempt(s): %s. '
+            'Collected %s URLs from %s page(s) before the stop, the rest of this listing is skipped',
+            label, listing.start_url, listing.stopped_at_page, listing.failed_url, listing.attempts, listing.error,
+            len(listing.urls), listing.pages_read)
+    logger.info('Crawl finished: %s of %s listing(s) read completely, %s unique URLs (%s duplicates removed)',
+                len(listings) - len(problems), len(listings), unique_count, duplicates)
+
+
 def wait_for_queue_empty(timeout=120, check_interval=10):
     """ Wait until task queue is empty """
     start_time = time.time()
@@ -72,7 +118,7 @@ def wait_for_queue_empty(timeout=120, check_interval=10):
     return False
 
 
-# pylint: disable=too-many-branches,too-many-statements
+# pylint: disable=too-many-branches,too-many-statements,too-many-locals
 def main():
     """Main execution flow"""
     args = parse_args()
@@ -82,8 +128,7 @@ def main():
     logger.info('Extracting book URLs...')
 
     try:
-        book_urls: list[str] = book_urls_parser()  # type: ignore[annotation-unchecked]
-        logger.info('%s book URLs extracted', len(book_urls))
+        listings = book_urls_parser()
     except (asyncio.TimeoutError, asyncio.CancelledError) as err:
         logger.error('Failed to extract URLs: %s', err)
         return
@@ -91,8 +136,11 @@ def main():
         logger.exception('Failed to extract URLs: %s', err)
         return
 
+    book_urls, duplicates = unique_urls(listings)
+    log_listings_summary(listings, len(book_urls), duplicates)
+
     if not book_urls:
-        logger.warning('No URLs found. Exiting.')
+        logger.error('No book URLs collected, nothing to parse. Exiting.')
         return
 
     # Send parsing tasks to Celery workers
