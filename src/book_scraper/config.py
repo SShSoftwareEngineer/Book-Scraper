@@ -4,7 +4,7 @@ Application configuration using Pydantic v2 BaseSettings
 Reads from .env file and environment variables
 """
 from dataclasses import dataclass
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict  # type: ignore[import-not-found]
 
 BASE_MODEL_CONFIG: SettingsConfigDict = {
@@ -17,8 +17,8 @@ BASE_MODEL_CONFIG: SettingsConfigDict = {
 class ScraperSettings(BaseSettings):
     """ Class for storing project system settings from environment variables """
     base_url: str = Field(default='', description='Base URL for scraping')
-    max_pages: int = Field(default=1, validation_alias='MAX_PAGE_PER_CATEGORY',
-                           description='Maximum pages to scrape per category')
+    max_pages: int | None = Field(default=1, ge=1, validation_alias='MAX_PAGE_PER_CATEGORY',
+                                  description='Maximum pages to scrape per category, None = unlimited')
     batch_size: int = Field(default=50, description='Batch size for database writes')
     collect_interval: float = Field(default=60.0, description='Interval between automatic database writes, sec.')
     max_retries: int = Field(default=3, description='Maximum task retries')
@@ -27,6 +27,17 @@ class ScraperSettings(BaseSettings):
     task_check_timeout: float = Field(default=10.0, description='Task completion check timeout, sec.')
 
     model_config = SettingsConfigDict(**BASE_MODEL_CONFIG)
+
+    @field_validator('max_pages', mode='before')
+    @classmethod
+    def _no_limit_to_none(cls, value):
+        """
+        Treat an empty value or 0 as "no limit" (None); other values are validated as usual (>= 1)
+        Пустое значение или 0 означает «без лимита» (None); остальные значения проверяются как обычно (>= 1)
+        """
+        if value is None or str(value).strip() in ('', '0'):
+            return None
+        return value
 
 
 # pylint: disable=too-few-public-methods

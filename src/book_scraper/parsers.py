@@ -9,6 +9,7 @@ book_parser(page, url: str, worker_id: int) -> dict | None: function for parsing
 import asyncio
 import http
 from dataclasses import asdict
+from urllib.parse import urljoin
 from playwright.async_api import async_playwright  # pylint: disable=import-error
 from book_scraper.config import scraper_settings, selectors
 
@@ -87,7 +88,7 @@ def build_book(raw: dict, url: str) -> dict:
         'price': raw['price'],
         'rating': rating_class.split()[-1] if rating_class else '',
         'available': raw['available'].strip(),
-        'image_url': f'{scraper_settings.base_url}{image_url.lstrip("../")}' if image_url else image_url,
+        'image_url': urljoin(url, image_url) if image_url else image_url,
         'description': raw['description'],
         'product_info': raw['product_info'],
         'url': url
@@ -144,7 +145,8 @@ async def book_urls_parser_async() -> list[str]:
             book_urls.extend(page_urls)
             # Check for next page
             next_button = page.locator(selectors.next_page)
-            if current_page == scraper_settings.max_pages or await next_button.count() == 0:
+            max_pages = scraper_settings.max_pages
+            if (max_pages is not None and current_page >= max_pages) or await next_button.count() == 0:
                 break
             # Go to next page
             await next_button.click()
