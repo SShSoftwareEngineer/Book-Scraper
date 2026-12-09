@@ -14,6 +14,7 @@ import psycopg2  # pylint: disable=import-error
 from psycopg2.extras import Json, execute_batch  # pylint: disable=import-error
 from book_scraper.celery_app import app, cache
 from book_scraper.config import scraper_settings, db_settings
+from book_scraper.models import Book
 from book_scraper.parsers import parse_book_page
 
 # Thread-local storage for Playwright instances (one per thread)
@@ -133,7 +134,7 @@ class DatabaseTask(Task):
         return self._db_cursor
 
 
-async def scrape_book_with_browser(url: str, worker_id: str) -> dict | None:
+async def scrape_book_with_browser(url: str, worker_id: str) -> Book | None:
     """
     Parse single book using async Playwright
 
@@ -142,7 +143,7 @@ async def scrape_book_with_browser(url: str, worker_id: str) -> dict | None:
         worker_id: Worker identifier for logging
 
     Returns:
-        dict: Parsed book data or None if failed
+        Book | None: Parsed book or None if failed
     """
     result = None
     page = None
@@ -193,7 +194,7 @@ def parse_book(self, url: str):
         if book:
             # Store in Redis cache with task_id as key
             cache_key = f'book:{self.request.id}'
-            cache.set(cache_key, json.dumps(book), ex=3600)
+            cache.set(cache_key, book.model_dump_json(), ex=3600)
             print(f'Worker {worker_id} Parsed and cached: {url}')
             return self.request.id
 

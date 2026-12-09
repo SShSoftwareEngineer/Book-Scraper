@@ -2,8 +2,8 @@
 The module contains HTML parsing functions - both sync and async versions
 
 book_urls_parser() -> list[str]: function for extracting all book URLs using Playwright.
-book_parser(page, url: str, worker_id: int) -> dict | None: function for parsing single book details using Playwright,
-   given a page object, book URL, and worker ID for logging purposes.
+parse_book_page(page, url: str, worker_id: str) -> Book | None: function for parsing single book details using
+   Playwright, given a page object, book URL, and worker ID for logging purposes.
 """
 
 import asyncio
@@ -12,6 +12,7 @@ from dataclasses import asdict
 from urllib.parse import urljoin
 from playwright.async_api import async_playwright  # pylint: disable=import-error
 from book_scraper.config import scraper_settings, selectors
+from book_scraper.models import Book, parse_available, parse_price, parse_rating
 
 
 # JS executed inside the browser: collects all raw book fields in ONE call instead of ~20 locator round trips.
@@ -68,34 +69,39 @@ async def fetch_book_raw(page, url: str, worker_id: str) -> dict | None:
     return None
 
 
-def build_book(raw: dict, url: str) -> dict:
+def build_book(raw: dict, url: str) -> Book:
     """
-    Pure conversion of raw browser values to the book dict (no browser needed)
-    Чистое преобразование сырых значений из браузера в dict книги (браузер не нужен)
+    Pure conversion of raw browser values to a normalized Book (no browser needed)
+    Чистое преобразование сырых значений из браузера в нормализованную Book (браузер не нужен)
 
     Args:
         raw: Raw field values returned by fetch_book_raw
         url: Book URL
 
     Returns:
-        dict: Book details
+        Book: Book with normalized price, currency, rating and availability
+
+    Raises:
+        ValueError: If a raw value has an unexpected format (see book_scraper.models)
     """
     rating_class = raw['rating_class']
-    image_url = raw['image_src']
-    return {
-        'title': raw['title'],
-        'category': raw['category'].strip(),
-        'price': raw['price'],
-        'rating': rating_class.split()[-1] if rating_class else '',
-        'available': raw['available'].strip(),
-        'image_url': urljoin(url, image_url) if image_url else image_url,
-        'description': raw['description'],
-        'product_info': raw['product_info'],
-        'url': url
-    }
+    image_src = raw['image_src']
+    price, currency = parse_price(raw['price'])
+    return Book(
+        title=raw['title'],
+        category=raw['category'].strip(),
+        price=price,
+        currency=currency,
+        rating=parse_rating(rating_class.split()[-1] if rating_class else ''),
+        available=parse_available(raw['available']),
+        image_url=urljoin(url, image_src) if image_src else None,
+        description=raw['description'],
+        product_info=raw['product_info'],
+        url=url,
+    )
 
 
-async def parse_book_page(page, url: str, worker_id: str) -> dict | None:
+async def parse_book_page(page, url: str, worker_id: str) -> Book | None:
     """
     Async parsing of single book details using Playwright (async version for Celery)
     Асинхронный разбор одной книги через Playwright (async-версия для Celery)
@@ -106,17 +112,17 @@ async def parse_book_page(page, url: str, worker_id: str) -> dict | None:
         worker_id: Worker identifier for logging
 
     Returns:
-        dict | None: Parsed book details or None if parsing fails
+        Book | None: Parsed book or None if the page could not be loaded
     """
     try:
         raw = await fetch_book_raw(page, url, worker_id)
+        if raw is None:
+            return None
+        result = build_book(raw, url)
     except Exception as e:  # pylint: disable=broad-exception-caught
         print(f'Worker {worker_id} error parsing {url}: {type(e).__name__}: {e!r}')
         raise
-    if raw is None:
-        return None
-    result = build_book(raw, url)
-    print(f'Worker {worker_id} parsed: {result["title"]}')
+    print(f'Worker {worker_id} parsed: {result.title}')
     return result
 
 
