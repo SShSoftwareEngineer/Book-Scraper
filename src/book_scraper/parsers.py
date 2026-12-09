@@ -8,81 +8,115 @@ book_parser(page, url: str, worker_id: int) -> dict | None: function for parsing
 
 import asyncio
 import http
+from dataclasses import asdict
 from playwright.async_api import async_playwright  # pylint: disable=import-error
 from book_scraper.config import scraper_settings, selectors
 
 
-# pylint: disable=too-many-locals
+# JS executed inside the browser: collects all raw book fields in ONE call instead of ~20 locator round trips.
+# JS, выполняемый в браузере: собирает все сырые поля книги за ОДИН вызов вместо ~20 обращений через locator.
+EXTRACT_BOOK_JS = """
+(sel) => {
+    const text = (el) => (el ? el.innerText : '');
+    const ratingEl = document.querySelector(sel.rating);
+    const imageEl = document.querySelector(sel.image_url);
+    const crumbs = Array.from(document.querySelectorAll(sel.category));
+    const productInfo = {};
+    document.querySelectorAll(sel.info_rows).forEach((row) => {
+        productInfo[text(row.querySelector('th'))] = text(row.querySelector('td'));
+    });
+    return {
+        title: text(document.querySelector(sel.title)),
+        price: text(document.querySelector(sel.price)),
+        rating_class: ratingEl ? ratingEl.getAttribute('class') : null,
+        available: text(document.querySelector(sel.available)),
+        image_src: imageEl ? imageEl.getAttribute('src') : null,
+        description: text(document.querySelector(sel.description)),
+        product_info: productInfo,
+        category: crumbs.length > 2 ? text(crumbs[crumbs.length - 2]) : '',
+    };
+}
+"""
+
+
+async def fetch_book_raw(page, url: str, worker_id: str) -> dict | None:
+    """
+    Load the book page and extract raw field values in a single browser call
+    Загружает страницу книги и извлекает сырые значения полей одним вызовом браузера
+
+    Args:
+        page: Playwright page object
+        url: Book URL to load
+        worker_id: Worker identifier for logging
+
+    Returns:
+        dict | None: Raw field values or None if the page could not be loaded (not 200)
+    """
+    # 'domcontentloaded': do not wait for images/CSS/fonts, all needed data is already in the HTML
+    # 'domcontentloaded': не ждём картинки/CSS/шрифты, все нужные данные уже в HTML
+    response = await page.goto(url, timeout=10000, wait_until='domcontentloaded')
+    match response:
+        case None:
+            print(f'Worker {worker_id} failed to scrape {url}: No response')
+        case response if response.status == http.HTTPStatus.NOT_FOUND:
+            print(f'Worker {worker_id}: Page not found: {url}')
+        case response if response.status in range(http.HTTPStatus.INTERNAL_SERVER_ERROR, 600):
+            print(f'Worker {worker_id}: Server error: {response.status}')
+        case response if response.status == http.HTTPStatus.OK:
+            return await page.evaluate(EXTRACT_BOOK_JS, asdict(selectors))
+    return None
+
+
+def build_book(raw: dict, url: str) -> dict:
+    """
+    Pure conversion of raw browser values to the book dict (no browser needed)
+    Чистое преобразование сырых значений из браузера в dict книги (браузер не нужен)
+
+    Args:
+        raw: Raw field values returned by fetch_book_raw
+        url: Book URL
+
+    Returns:
+        dict: Book details
+    """
+    rating_class = raw['rating_class']
+    image_url = raw['image_src']
+    return {
+        'title': raw['title'],
+        'category': raw['category'].strip(),
+        'price': raw['price'],
+        'rating': rating_class.split()[-1] if rating_class else '',
+        'available': raw['available'].strip(),
+        'image_url': f'{scraper_settings.base_url}{image_url.lstrip("../")}' if image_url else image_url,
+        'description': raw['description'],
+        'product_info': raw['product_info'],
+        'url': url
+    }
+
+
 async def parse_book_page(page, url: str, worker_id: str) -> dict | None:
     """
     Async parsing of single book details using Playwright (async version for Celery)
+    Асинхронный разбор одной книги через Playwright (async-версия для Celery)
 
     Args:
-        page: Playwright page object (already loaded)
+        page: Playwright page object
         url: Book URL to parse
         worker_id: Worker identifier for logging
+
     Returns:
         dict | None: Parsed book details or None if parsing fails
     """
-    # Extract book data from page
-    result = {}
-    report = ''
     try:
-        # Get book page
-        response = await page.goto(url, timeout=10000)
-        match response:
-            case None:
-                report = f'Worker {worker_id} failed to scrape {url}: No response'
-            case response if response.status == http.HTTPStatus.NOT_FOUND:
-                report = f'Worker {worker_id}: Page not found: {url}'
-            case response if response.status in range(http.HTTPStatus.INTERNAL_SERVER_ERROR, 600):
-                report = f'Worker {worker_id}: Server error: {response.status}'
-            case response if response.status == http.HTTPStatus.OK:
-                # Extract book data using Playwright selectors
-                title = await page.locator(selectors.title).inner_text()
-                price = await page.locator(selectors.price).inner_text()
-                # Rating
-                rating_elem = page.locator(selectors.rating)
-                rating_class = await rating_elem.get_attribute('class')
-                rating = rating_class.split()[-1] if rating_class else ''
-                # Availability
-                available = await page.locator(selectors.available).inner_text()
-                available = available.strip()
-                # Image URL
-                image_url = await page.locator(selectors.image_url).get_attribute('src')
-                if image_url:
-                    image_url = f'{scraper_settings.base_url}{image_url.lstrip("../")}'
-                # Description
-                description_elem = page.locator(selectors.description)
-                description = await description_elem.inner_text() if await description_elem.count() > 0 else ""
-                # Product information
-                product_info = {}
-                rows = await page.locator(selectors.info_rows).all()
-                for row in rows:
-                    th = await row.locator('th').inner_text()
-                    td = await row.locator('td').inner_text()
-                    product_info[th] = td
-                # Category
-                breadcrumbs = await page.locator(selectors.category).all()
-                category = await breadcrumbs[-2].inner_text() if len(breadcrumbs) > 2 else ''
-                report = f'Worker {worker_id} parsed: {title}'
-                result = {
-                    'title': title,
-                    'category': category.strip(),
-                    'price': price,
-                    'rating': rating,
-                    'available': available,
-                    'image_url': image_url,
-                    'description': description,
-                    'product_info': product_info,
-                    'url': url
-                }
+        raw = await fetch_book_raw(page, url, worker_id)
     except Exception as e:  # pylint: disable=broad-exception-caught
-        report = f'Worker {worker_id} error parsing {url}: {type(e).__name__}: {e!r}'
-        print(report)
+        print(f'Worker {worker_id} error parsing {url}: {type(e).__name__}: {e!r}')
         raise
-    print(report)
-    return result if result else None
+    if raw is None:
+        return None
+    result = build_book(raw, url)
+    print(f'Worker {worker_id} parsed: {result["title"]}')
+    return result
 
 
 async def book_urls_parser_async() -> list[str]:

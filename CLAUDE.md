@@ -60,6 +60,12 @@ Things that are easy to get wrong:
 - Do not commit or push: the user commits in PyCharm. At the end of a step give a ready commit message.
 
 ## Discussion process
+- Discuss a stage item by item, in number order, never all items at once. Take one item, discuss it, record the
+  decision in `ROADMAP.md`, and only then move to the next. Do not present proposals for later items of the stage
+  before the current one is settled.
+- When items are interdependent, carry the discussion or its results over explicitly: name the other item by number,
+  record the carried-over decision in both items (or in the one it belongs to, with a reference by number from the
+  other), and say so to the user. Do not silently pre-decide a later item while discussing the current one.
 - User suggestions arrive one at a time: append them to the `ROADMAP.md` item as (1), (2), (3)... Change code only after
   the whole set is agreed.
 - Do not just apply the user's edits: propose alternative ideas with pros and cons for discussion and state your own
