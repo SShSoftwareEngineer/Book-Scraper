@@ -5,7 +5,7 @@ Data model of a scraped book and pure normalization functions for its raw string
 parse_price(text) -> (Decimal, str): price text such as '£51.77' to amount and ISO currency code.
 parse_rating(text) -> int: star rating word ('One'..'Five') to 1..5.
 parse_available(text) -> int: availability text such as 'In stock (22 available)' to the number of copies.
-Book: a scraped book; ListingResult: the outcome of crawling one listing.
+Book: a scraped book; Category: a category from the site sidebar; ListingResult: the outcome of crawling one listing.
 """
 
 import re
@@ -86,25 +86,44 @@ def parse_available(text: str) -> int:
     return int(match['count'])
 
 
+class Category(BaseModel):
+    """
+    Category found in the site sidebar
+    Категория, найденная в боковой панели сайта
+
+    Attributes:
+        name: Category name as shown on the site.
+        url: URL of the first page of the category listing.
+    """
+    name: str
+    url: str
+
+
 class ListingResult(BaseModel):
     """
     Result of crawling one listing (a paginated list of books): collected URLs and how the crawl ended
     Результат обхода одного листинга (списка книг с пагинацией): собранные URL и чем закончился обход
 
     Attributes:
-        start_url: URL of the first listing page.
+        name: Category name, None for a plain listing (single-listing mode).
+        start_url: URL of the first listing page (None for a requested category that was not found on the site).
         urls: Book URLs collected so far (everything read before a failure is kept).
         pages_read: Number of listing pages read successfully.
         complete: True if the listing was read to the requested depth (all pages or MAX_PAGE_PER_CATEGORY),
             False if the crawl was stopped by an error.
         stopped_at_page: Number of the page that could not be loaded (None if complete).
+        failed_url: URL of the page that could not be loaded (None if complete).
+        attempts: Number of attempts made to load the failed page.
         error: Reason of the stop (None if complete).
     """
-    start_url: str
+    name: str | None = None
+    start_url: str | None = None
     urls: list[str] = []  # pydantic copies mutable defaults for every instance
     pages_read: int = 0
     complete: bool = True
     stopped_at_page: int | None = None
+    failed_url: str | None = None
+    attempts: int = 0
     error: str | None = None
 
 

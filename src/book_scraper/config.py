@@ -4,8 +4,9 @@ Application configuration using Pydantic v2 BaseSettings
 Reads from .env file and environment variables
 """
 from dataclasses import dataclass
+from typing import Annotated, Literal
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict  # type: ignore[import-not-found]
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict  # type: ignore[import-not-found]
 
 BASE_MODEL_CONFIG: SettingsConfigDict = {
     'env_file': '.env',
@@ -19,6 +20,10 @@ class ScraperSettings(BaseSettings):
     base_url: str = Field(default='', description='Base URL for scraping')
     max_pages: int | None = Field(default=1, ge=1, validation_alias='MAX_PAGE_PER_CATEGORY',
                                   description='Maximum pages to scrape per category, None = unlimited')
+    crawl_mode: Literal['categories', 'listing'] = Field(
+        default='listing', description="Crawl mode: 'listing' - one listing from BASE_URL, 'categories' - by category")
+    categories: Annotated[list[str], NoDecode] = Field(
+        default_factory=list, description='Category names to crawl in the categories mode, empty = all categories')
     batch_size: int = Field(default=50, description='Batch size for database writes')
     collect_interval: float = Field(default=60.0, description='Interval between automatic database writes, sec.')
     max_retries: int = Field(default=3, description='Maximum task retries')
@@ -37,6 +42,29 @@ class ScraperSettings(BaseSettings):
         """
         if value is None or str(value).strip() in ('', '0'):
             return None
+        return value
+
+    @field_validator('crawl_mode', mode='before')
+    @classmethod
+    def _normalize_crawl_mode(cls, value):
+        """
+        Empty value means the default mode; the value is case-insensitive
+        Пустое значение означает режим по умолчанию; регистр значения не важен
+        """
+        if isinstance(value, str):
+            value = value.strip().lower()
+            return value or 'listing'
+        return value
+
+    @field_validator('categories', mode='before')
+    @classmethod
+    def _split_categories(cls, value):
+        """
+        Split a comma-separated string ('Travel, Mystery') into a list of names; empty string -> empty list
+        Разбивает строку через запятую ('Travel, Mystery') на список имён; пустая строка -> пустой список
+        """
+        if isinstance(value, str):
+            return [name.strip() for name in value.split(',') if name.strip()]
         return value
 
 
@@ -97,6 +125,7 @@ class Selectors:
     description: str = '#product_description ~ p'
     info_rows: str = 'table.table-striped tr'
     category: str = '.breadcrumb li'
+    categories: str = '.side_categories ul ul li a'
 
 
 # Create instances of settings for use in the project

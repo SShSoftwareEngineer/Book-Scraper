@@ -55,23 +55,49 @@ def configure_logging(loglevel: str, logfile: str | None = None) -> None:
     )
 
 
-def log_listings_summary(listings: list[ListingResult]) -> None:
+def unique_urls(listings: list[ListingResult]) -> tuple[list[str], int]:
     """
-    Log how each listing was read: fully, or stopped by an error (parsing continues with what was collected)
-    Логирует, как был прочитан каждый листинг: полностью или остановлен ошибкой (парсинг идёт по собранному)
+    Merge URLs of all listings into one list without duplicates (first occurrence wins, order is kept)
+    Объединяет URL всех листингов в один список без дублей (остаётся первое вхождение, порядок сохраняется)
+
+    Args:
+        listings: Crawl results
+
+    Returns:
+        tuple[list[str], int]: Unique URLs and the number of removed duplicates
     """
+    all_urls = [url for listing in listings for url in listing.urls]
+    unique = list(dict.fromkeys(all_urls))
+    return unique, len(all_urls) - len(unique)
+
+
+def log_listings_summary(listings: list[ListingResult], unique_count: int, duplicates: int) -> None:
+    """
+    Log the crawl result: one INFO line for the successful part, a detailed WARNING for every problem
+    Логирует результат обхода: одна строка INFO по успешной части, подробный WARNING на каждую проблему
+
+    Args:
+        listings: Crawl results
+        unique_count: Number of unique book URLs collected
+        duplicates: Number of duplicate URLs removed
+    """
+    problems = [listing for listing in listings if not listing.complete]
     for listing in listings:
         if listing.complete:
-            logger.info('Listing %s: read completely, %s page(s), %s URLs',
-                        listing.start_url, listing.pages_read, len(listing.urls))
-        else:
-            logger.warning('Listing %s: NOT read completely, stopped at page %s (%s); collected %s URLs from %s '
-                           'page(s), the rest of this listing is skipped',
-                           listing.start_url, listing.stopped_at_page, listing.error,
-                           len(listing.urls), listing.pages_read)
-    incomplete = sum(not listing.complete for listing in listings)
-    if incomplete:
-        logger.warning('%s of %s listing(s) were read only partially, see warnings above', incomplete, len(listings))
+            logger.debug('Listing %s: read completely, %s page(s), %s URLs',
+                         listing.name or listing.start_url, listing.pages_read, len(listing.urls))
+    for listing in problems:
+        label = f'category "{listing.name}"' if listing.name else 'listing'
+        if listing.start_url is None:
+            logger.warning('Problem with %s: %s', label, listing.error)
+            continue
+        logger.warning(
+            'Problem with %s (first page: %s): stopped at page %s (%s) after %s attempt(s): %s. '
+            'Collected %s URLs from %s page(s) before the stop, the rest of this listing is skipped',
+            label, listing.start_url, listing.stopped_at_page, listing.failed_url, listing.attempts, listing.error,
+            len(listing.urls), listing.pages_read)
+    logger.info('Crawl finished: %s of %s listing(s) read completely, %s unique URLs (%s duplicates removed)',
+                len(listings) - len(problems), len(listings), unique_count, duplicates)
 
 
 def wait_for_queue_empty(timeout=120, check_interval=10):
@@ -92,7 +118,7 @@ def wait_for_queue_empty(timeout=120, check_interval=10):
     return False
 
 
-# pylint: disable=too-many-branches,too-many-statements
+# pylint: disable=too-many-branches,too-many-statements,too-many-locals
 def main():
     """Main execution flow"""
     args = parse_args()
@@ -110,9 +136,8 @@ def main():
         logger.exception('Failed to extract URLs: %s', err)
         return
 
-    log_listings_summary(listings)
-    book_urls = [url for listing in listings for url in listing.urls]
-    logger.info('%s book URLs extracted', len(book_urls))
+    book_urls, duplicates = unique_urls(listings)
+    log_listings_summary(listings, len(book_urls), duplicates)
 
     if not book_urls:
         logger.error('No book URLs collected, nothing to parse. Exiting.')

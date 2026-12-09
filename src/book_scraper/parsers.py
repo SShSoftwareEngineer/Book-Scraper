@@ -1,8 +1,9 @@
 """
 The module contains HTML parsing functions - both sync and async versions
 
-book_urls_parser() -> list[ListingResult]: function for extracting book URLs using Playwright; a failed page stops
-   only its own listing, the collected URLs and the reason are returned.
+book_urls_parser() -> list[ListingResult]: function for extracting book URLs using Playwright, by categories or
+   from a single listing (CRAWL_MODE); a failed page stops only its own listing, the collected URLs and the reason
+   are returned.
 parse_book_page(page, url: str, worker_id: str) -> Book | None: function for parsing single book details using
    Playwright, given a page object, book URL, and worker ID for logging purposes.
 """
@@ -14,7 +15,7 @@ from dataclasses import asdict
 from urllib.parse import urljoin
 from playwright.async_api import Page, async_playwright  # pylint: disable=import-error
 from book_scraper.config import scraper_settings, selectors
-from book_scraper.models import Book, ListingResult, parse_available, parse_price, parse_rating
+from book_scraper.models import Book, Category, ListingResult, parse_available, parse_price, parse_rating
 
 logger = logging.getLogger(__name__)
 
@@ -160,7 +161,7 @@ async def load_listing_page(page: Page, url: str, retries: int) -> None:
             await asyncio.sleep(RETRY_PAUSE)
 
 
-async def crawl_listing(page: Page, start_url: str) -> ListingResult:
+async def crawl_listing(page: Page, start_url: str, name: str | None = None) -> ListingResult:
     """
     Collect book URLs from a paginated listing by following the "next" link
     Собирает URL книг из листинга с пагинацией, переходя по ссылке "next"
@@ -173,11 +174,12 @@ async def crawl_listing(page: Page, start_url: str) -> ListingResult:
     Args:
         page: Playwright page object
         start_url: URL of the first listing page
+        name: Category name (None for a plain listing)
 
     Returns:
         ListingResult: Collected URLs and how the crawl ended
     """
-    result = ListingResult(start_url=start_url)
+    result = ListingResult(name=name, start_url=start_url)
     url = start_url
     current_page = 1
     while True:
@@ -186,11 +188,13 @@ async def crawl_listing(page: Page, start_url: str) -> ListingResult:
         except Exception as err:  # pylint: disable=broad-exception-caught
             result.complete = False
             result.stopped_at_page = current_page
+            result.failed_url = url
+            result.attempts = scraper_settings.max_retries + 1
             result.error = f'{type(err).__name__}: {err}'
-            logger.warning('Listing %s: page %s (%s) could not be loaded, stopping this listing: %s',
-                           start_url, current_page, url, result.error)
+            logger.debug('Listing %s: page %s (%s) could not be loaded: %s', name or start_url, current_page, url,
+                         result.error)
             return result
-        logger.info('Extracting book URLs from page %s', current_page)
+        logger.debug('Extracting book URLs from page %s of %s', current_page, name or start_url)
         # Get all book links on current page
         result.urls.extend(await page.locator(selectors.url_containers).evaluate_all(
             'elements => elements.map(el => el.href)'))
@@ -207,10 +211,89 @@ async def crawl_listing(page: Page, start_url: str) -> ListingResult:
         current_page += 1
 
 
+async def get_categories(page: Page, url: str) -> list[Category]:
+    """
+    Read the category list from the sidebar of the page at the given URL
+    Читает список категорий из боковой панели страницы по указанному URL
+
+    Args:
+        page: Playwright page object
+        url: URL of a page with the category sidebar (the site start page)
+
+    Returns:
+        list[Category]: Categories in the sidebar order (empty if the site has none)
+    """
+    await load_listing_page(page, url, scraper_settings.max_retries)
+    found = await page.locator(selectors.categories).evaluate_all(
+        'elements => elements.map(el => [el.innerText.trim(), el.href])')
+    return [Category(name=name, url=href) for name, href in found]
+
+
+def select_categories(found: list[Category], wanted: list[str]) -> tuple[list[Category], list[str]]:
+    """
+    Pick the wanted categories among the found ones (case-insensitive); empty wanted list means all
+    Выбирает нужные категории среди найденных (без учёта регистра); пустой список wanted означает все
+
+    Args:
+        found: Categories found on the site
+        wanted: Category names requested in the settings
+
+    Returns:
+        tuple[list[Category], list[str]]: Selected categories (sidebar order) and the requested names that were
+        not found on the site (as the user wrote them)
+    """
+    if not wanted:
+        return found, []
+    by_name = {category.name.casefold(): category for category in found}
+    wanted_keys = {name.casefold() for name in wanted}
+    selected = [category for category in found if category.name.casefold() in wanted_keys]
+    unknown = [name for name in wanted if name.casefold() not in by_name]
+    return selected, unknown
+
+
+async def crawl_categories(page: Page) -> list[ListingResult]:
+    """
+    Crawl the wanted categories one by one; a failure in one category does not stop the others
+    Обходит нужные категории по очереди; сбой в одной категории не останавливает остальные
+
+    Falls back to the single-listing crawl if the site has no categories (or the start page cannot be read, in
+    which case that crawl reports the failure).
+    Если на сайте нет категорий (или стартовая страница не читается, тогда это сообщит обход листинга),
+    переходит к обходу одного листинга.
+
+    Args:
+        page: Playwright page object
+
+    Returns:
+        list[ListingResult]: One result per category (plus one per requested category not found on the site)
+    """
+    base_url = scraper_settings.base_url
+    try:
+        found = await get_categories(page, base_url)
+    except Exception as err:  # pylint: disable=broad-exception-caught
+        logger.debug('Could not read categories from %s: %r', base_url, err)
+        found = []
+        read_failed = True
+    else:
+        read_failed = False
+    if not found:
+        if not read_failed:
+            logger.warning('No categories found on %s, falling back to crawling a single listing', base_url)
+        return [await crawl_listing(page, base_url)]
+    selected, unknown = select_categories(found, scraper_settings.categories)
+    results = [await crawl_listing(page, category.url, category.name) for category in selected]
+    available = ', '.join(category.name for category in found)
+    results.extend(
+        ListingResult(name=name, complete=False,
+                      error=f'Category not found on the site. Available categories: {available}')
+        for name in unknown)
+    return results
+
+
 async def book_urls_parser_async() -> list[ListingResult]:
     """
-    Extract book URLs using async Playwright (one listing: the whole catalogue)
-    Извлекает URL книг через async Playwright (один листинг: весь каталог)
+    Extract book URLs using async Playwright (by categories or from a single listing, see CRAWL_MODE)
+    Извлекает URL книг через async Playwright (по категориям или из одного листинга, см. CRAWL_MODE)
 
     Returns:
         list[ListingResult]: Results per listing
@@ -219,6 +302,8 @@ async def book_urls_parser_async() -> list[ListingResult]:
         browser = await pw.chromium.launch(headless=True, args=['--disable-dev-shm-usage'])
         try:
             page = await browser.new_page()
+            if scraper_settings.crawl_mode == 'categories':
+                return await crawl_categories(page)
             return [await crawl_listing(page, scraper_settings.base_url)]
         finally:
             await browser.close()
