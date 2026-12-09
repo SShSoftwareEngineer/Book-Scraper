@@ -5,6 +5,7 @@ Data model of a scraped book and pure normalization functions for its raw string
 parse_price(text) -> (Decimal, str): price text such as '£51.77' to amount and ISO currency code.
 parse_rating(text) -> int: star rating word ('One'..'Five') to 1..5.
 parse_available(text) -> int: availability text such as 'In stock (22 available)' to the number of copies.
+Book: a scraped book; ListingResult: the outcome of crawling one listing.
 """
 
 import re
@@ -83,6 +84,28 @@ def parse_available(text: str) -> int:
     if match is None:
         raise ValueError(f'Unexpected availability format: {text!r}')
     return int(match['count'])
+
+
+class ListingResult(BaseModel):
+    """
+    Result of crawling one listing (a paginated list of books): collected URLs and how the crawl ended
+    Результат обхода одного листинга (списка книг с пагинацией): собранные URL и чем закончился обход
+
+    Attributes:
+        start_url: URL of the first listing page.
+        urls: Book URLs collected so far (everything read before a failure is kept).
+        pages_read: Number of listing pages read successfully.
+        complete: True if the listing was read to the requested depth (all pages or MAX_PAGE_PER_CATEGORY),
+            False if the crawl was stopped by an error.
+        stopped_at_page: Number of the page that could not be loaded (None if complete).
+        error: Reason of the stop (None if complete).
+    """
+    start_url: str
+    urls: list[str] = []  # pydantic copies mutable defaults for every instance
+    pages_read: int = 0
+    complete: bool = True
+    stopped_at_page: int | None = None
+    error: str | None = None
 
 
 class Book(BaseModel):

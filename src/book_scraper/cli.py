@@ -13,6 +13,7 @@ from celery.result import AsyncResult
 from celery.exceptions import TimeLimitExceeded, SoftTimeLimitExceeded
 
 from book_scraper.config import logging_settings, scraper_settings
+from book_scraper.models import ListingResult
 from book_scraper.parsers import book_urls_parser
 from book_scraper.tasks import parse_book, collect_and_save
 from book_scraper.celery_app import app
@@ -54,6 +55,25 @@ def configure_logging(loglevel: str, logfile: str | None = None) -> None:
     )
 
 
+def log_listings_summary(listings: list[ListingResult]) -> None:
+    """
+    Log how each listing was read: fully, or stopped by an error (parsing continues with what was collected)
+    Логирует, как был прочитан каждый листинг: полностью или остановлен ошибкой (парсинг идёт по собранному)
+    """
+    for listing in listings:
+        if listing.complete:
+            logger.info('Listing %s: read completely, %s page(s), %s URLs',
+                        listing.start_url, listing.pages_read, len(listing.urls))
+        else:
+            logger.warning('Listing %s: NOT read completely, stopped at page %s (%s); collected %s URLs from %s '
+                           'page(s), the rest of this listing is skipped',
+                           listing.start_url, listing.stopped_at_page, listing.error,
+                           len(listing.urls), listing.pages_read)
+    incomplete = sum(not listing.complete for listing in listings)
+    if incomplete:
+        logger.warning('%s of %s listing(s) were read only partially, see warnings above', incomplete, len(listings))
+
+
 def wait_for_queue_empty(timeout=120, check_interval=10):
     """ Wait until task queue is empty """
     start_time = time.time()
@@ -82,8 +102,7 @@ def main():
     logger.info('Extracting book URLs...')
 
     try:
-        book_urls: list[str] = book_urls_parser()  # type: ignore[annotation-unchecked]
-        logger.info('%s book URLs extracted', len(book_urls))
+        listings = book_urls_parser()
     except (asyncio.TimeoutError, asyncio.CancelledError) as err:
         logger.error('Failed to extract URLs: %s', err)
         return
@@ -91,8 +110,12 @@ def main():
         logger.exception('Failed to extract URLs: %s', err)
         return
 
+    log_listings_summary(listings)
+    book_urls = [url for listing in listings for url in listing.urls]
+    logger.info('%s book URLs extracted', len(book_urls))
+
     if not book_urls:
-        logger.warning('No URLs found. Exiting.')
+        logger.error('No book URLs collected, nothing to parse. Exiting.')
         return
 
     # Send parsing tasks to Celery workers
