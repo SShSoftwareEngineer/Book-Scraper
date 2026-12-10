@@ -4,20 +4,25 @@ The module contains HTML parsing functions - both sync and async versions
 book_urls_parser() -> list[ListingResult]: function for extracting book URLs using Playwright, by categories or
    from a single listing (CRAWL_MODE); a failed page stops only its own listing, the collected URLs and the reason
    are returned.
-parse_book_page(page, url: str, worker_id: str) -> Book | None: function for parsing single book details using
-   Playwright, given a page object, book URL, and worker ID for logging purposes.
+parse_book_page(page, url: str, worker_id: str) -> Book: function for parsing single book details using
+   Playwright, given a page object, book URL, and worker ID for logging purposes; raises PermanentScrapeError or
+   TemporaryScrapeError (book_scraper.exceptions) when the page cannot be parsed.
 """
 
 import asyncio
-import http
 import logging
 from dataclasses import asdict
 from urllib.parse import urljoin
 from playwright.async_api import Page, async_playwright  # pylint: disable=import-error
 from book_scraper.config import scraper_settings, selectors
+from book_scraper.exceptions import PermanentScrapeError, TemporaryScrapeError
 from book_scraper.models import Book, Category, ListingResult, parse_available, parse_price, parse_rating
 
 logger = logging.getLogger(__name__)
+
+# Client errors that may go away on their own: request timeout and rate limit
+# Ошибки клиента, которые могут пройти сами: таймаут запроса и ограничение частоты
+TEMPORARY_CLIENT_ERRORS = frozenset({408, 429})
 
 # Pause between attempts to load a listing page, sec.
 # Пауза между попытками загрузить страницу листинга, сек.
@@ -50,7 +55,35 @@ EXTRACT_BOOK_JS = """
 """
 
 
-async def fetch_book_raw(page, url: str, worker_id: str) -> dict | None:
+def check_response_status(status: int | None, url: str) -> None:
+    """
+    Raise the error that matches a failed page response: permanent ones are not worth repeating
+    Бросает ошибку, соответствующую неудачному ответу страницы: постоянные ошибки повторять не нужно
+
+    2xx is success. Permanent: 4xx except 408 and 429 (page not found, access denied). Temporary: no response, 5xx,
+    408, 429 and any other status (unknown cases are retried).
+    2xx - успех. Постоянные: 4xx, кроме 408 и 429 (страницы нет, доступ закрыт). Временные: нет ответа, 5xx, 408, 429
+    и любой другой статус (неизвестные случаи повторяются).
+
+    Args:
+        status: HTTP status of the response, None if there was no response
+        url: Page URL for the error message
+
+    Raises:
+        PermanentScrapeError: If the status will not change on a repeat
+        TemporaryScrapeError: If the page may load on a repeat
+    """
+    if status is None:
+        raise TemporaryScrapeError(f'No response: {url}')
+    if 200 <= status < 300:
+        return
+    message = f'HTTP {status}: {url}'
+    if 400 <= status < 500 and status not in TEMPORARY_CLIENT_ERRORS:
+        raise PermanentScrapeError(message)
+    raise TemporaryScrapeError(message)
+
+
+async def fetch_book_raw(page, url: str) -> dict:
     """
     Load the book page and extract raw field values in a single browser call
     Загружает страницу книги и извлекает сырые значения полей одним вызовом браузера
@@ -58,24 +91,20 @@ async def fetch_book_raw(page, url: str, worker_id: str) -> dict | None:
     Args:
         page: Playwright page object
         url: Book URL to load
-        worker_id: Worker identifier for logging
 
     Returns:
-        dict | None: Raw field values or None if the page could not be loaded (not 200)
+        dict: Raw field values
+
+    Raises:
+        PermanentScrapeError: If the page does not exist (4xx)
+        TemporaryScrapeError: If the page did not answer properly (no response, 5xx, 408, 429)
+        Exception: Playwright errors (timeout, network); they are treated as temporary
     """
     # 'domcontentloaded': do not wait for images/CSS/fonts, all needed data is already in the HTML
     # 'domcontentloaded': не ждём картинки/CSS/шрифты, все нужные данные уже в HTML
     response = await page.goto(url, timeout=10000, wait_until='domcontentloaded')
-    match response:
-        case None:
-            print(f'Worker {worker_id} failed to scrape {url}: No response')
-        case response if response.status == http.HTTPStatus.NOT_FOUND:
-            print(f'Worker {worker_id}: Page not found: {url}')
-        case response if response.status in range(http.HTTPStatus.INTERNAL_SERVER_ERROR, 600):
-            print(f'Worker {worker_id}: Server error: {response.status}')
-        case response if response.status == http.HTTPStatus.OK:
-            return await page.evaluate(EXTRACT_BOOK_JS, asdict(selectors))
-    return None
+    check_response_status(response.status if response else None, url)
+    return await page.evaluate(EXTRACT_BOOK_JS, asdict(selectors))
 
 
 def build_book(raw: dict, url: str) -> Book:
@@ -110,7 +139,7 @@ def build_book(raw: dict, url: str) -> Book:
     )
 
 
-async def parse_book_page(page, url: str, worker_id: str) -> Book | None:
+async def parse_book_page(page, url: str, worker_id: str) -> Book:
     """
     Async parsing of single book details using Playwright (async version for Celery)
     Асинхронный разбор одной книги через Playwright (async-версия для Celery)
@@ -121,24 +150,26 @@ async def parse_book_page(page, url: str, worker_id: str) -> Book | None:
         worker_id: Worker identifier for logging
 
     Returns:
-        Book | None: Parsed book or None if the page could not be loaded
+        Book: Parsed book
+
+    Raises:
+        PermanentScrapeError: If the page does not exist or its data has an unexpected format
+        TemporaryScrapeError: If the page did not answer properly (no response, 5xx, 408, 429)
+        Exception: Playwright errors (timeout, network); they are treated as temporary
     """
+    raw = await fetch_book_raw(page, url)
     try:
-        raw = await fetch_book_raw(page, url, worker_id)
-        if raw is None:
-            return None
         result = build_book(raw, url)
-    except Exception as e:  # pylint: disable=broad-exception-caught
-        print(f'Worker {worker_id} error parsing {url}: {type(e).__name__}: {e!r}')
-        raise
+    except ValueError as err:
+        raise PermanentScrapeError(f'Unexpected page data: {url}: {err}') from err
     print(f'Worker {worker_id} parsed: {result.title}')
     return result
 
 
 async def load_listing_page(page: Page, url: str, retries: int) -> None:
     """
-    Load a listing page; retry on any failure (HTTP error, timeout, network error)
-    Загружает страницу листинга; повторяет при любой ошибке (HTTP-ошибка, таймаут, сетевая ошибка)
+    Load a listing page; retry on a temporary failure (5xx, timeout, network error), but not on a permanent one (4xx)
+    Загружает страницу листинга; повторяет при временной ошибке (5xx, таймаут, сеть), но не при постоянной (4xx)
 
     Args:
         page: Playwright page object
@@ -146,14 +177,16 @@ async def load_listing_page(page: Page, url: str, retries: int) -> None:
         retries: Number of extra attempts after the first one
 
     Raises:
+        PermanentScrapeError: At once, without retries, if the page does not exist (4xx)
         Exception: The error of the last attempt if all attempts failed
     """
     for attempt in range(retries + 1):
         try:
             response = await page.goto(url, timeout=10000, wait_until='domcontentloaded')
-            if response is None or not response.ok:
-                raise RuntimeError(f'HTTP {response.status if response else "no response"}')
+            check_response_status(response.status if response else None, url)
             return
+        except PermanentScrapeError:
+            raise
         except Exception as err:  # pylint: disable=broad-exception-caught
             if attempt == retries:
                 raise
@@ -189,7 +222,7 @@ async def crawl_listing(page: Page, start_url: str, name: str | None = None) -> 
             result.complete = False
             result.stopped_at_page = current_page
             result.failed_url = url
-            result.attempts = scraper_settings.max_retries + 1
+            result.attempts = 1 if isinstance(err, PermanentScrapeError) else scraper_settings.max_retries + 1
             result.error = f'{type(err).__name__}: {err}'
             logger.debug('Listing %s: page %s (%s) could not be loaded: %s', name or start_url, current_page, url,
                          result.error)

@@ -5,6 +5,7 @@ Optimized for Windows + Redis + Celery
 
 import json
 import asyncio
+import contextlib
 import threading
 from celery.utils.log import get_task_logger
 
@@ -14,6 +15,7 @@ import psycopg2  # pylint: disable=import-error
 from psycopg2.extras import Json, execute_batch  # pylint: disable=import-error
 from book_scraper.celery_app import app, cache
 from book_scraper.config import scraper_settings, db_settings
+from book_scraper.exceptions import PermanentScrapeError
 from book_scraper.models import Book
 from book_scraper.parsers import parse_book_page
 
@@ -134,45 +136,43 @@ class DatabaseTask(Task):
         return self._db_cursor
 
 
-async def scrape_book_with_browser(url: str, worker_id: str) -> Book | None:
+async def scrape_book_with_browser(url: str, worker_id: str) -> Book:
     """
-    Parse single book using async Playwright
+    Parse single book using async Playwright; the page is always closed, errors are passed to the caller
+    Разбирает одну книгу через async Playwright; страница закрывается всегда, ошибки передаются вызывающему
 
     Args:
         url: Book URL to parse
         worker_id: Worker identifier for logging
 
     Returns:
-        Book | None: Parsed book or None if failed
+        Book: Parsed book
+
+    Raises:
+        PermanentScrapeError: If the page does not exist or has unexpected data (the task is not retried)
+        Exception: Any other error (the task is retried)
     """
-    result = None
     page = None
     try:
         context = await get_browser_context()
-        if context:
-            page = await context.new_page()
-
-            # Parse book using your async parser
-            book = await parse_book_page(page, url, worker_id)
-            result = book
-
-    except asyncio.TimeoutError:
-        print(f'Worker {worker_id} Timeout parsing: {url}')
-        result = None
-    except Exception as err:  # pylint: disable=broad-exception-caught
-        print(f'Worker {worker_id} Error parsing {url}: {err}')
-        result = None
+        page = await context.new_page()
+        return await parse_book_page(page, url, worker_id)
     finally:
         if page:
-            await page.close()
+            # A failed close (e.g. a crashed browser) must not hide the real error
+            # Сбой закрытия (например, упавший браузер) не должен скрывать настоящую ошибку
+            with contextlib.suppress(Exception):
+                await page.close()
 
-    return result
 
-
-@app.task(bind=True, max_retries=scraper_settings.max_retries, default_retry_delay=5)
+@app.task(bind=True, autoretry_for=(Exception,), dont_autoretry_for=(PermanentScrapeError,),
+          max_retries=scraper_settings.max_retries, default_retry_delay=5)
 def parse_book(self, url: str):
     """
-    Parse single book and store result in Redis cache
+    Parse single book and store result in Redis cache. Any error is retried except PermanentScrapeError
+    (page not found, unexpected data): such a task fails at once with the real reason.
+    Разбирает одну книгу и кладёт результат в кэш Redis. Любая ошибка повторяется, кроме PermanentScrapeError
+    (страницы нет, неожиданные данные): такая задача сразу падает с настоящей причиной.
 
     Args:
         self: Celery task instance
@@ -181,28 +181,19 @@ def parse_book(self, url: str):
     Returns:
         str: Task ID (used as cache key)
     """
+    worker_id = self.request.hostname.split('@')[0] if self.request.hostname else 'unknown'
 
-    try:
-        worker_id = self.request.hostname.split('@')[0] if self.request.hostname else 'unknown'
+    # Get or create event loop for this thread
+    loop = get_event_loop()
 
-        # Get or create event loop for this thread
-        loop = get_event_loop()
+    # Run async parser in thread's event loop
+    book = loop.run_until_complete(scrape_book_with_browser(url, worker_id))
 
-        # Run async parser in thread's event loop
-        book = loop.run_until_complete(scrape_book_with_browser(url, worker_id))
-
-        if book:
-            # Store in Redis cache with task_id as key
-            cache_key = f'book:{self.request.id}'
-            cache.set(cache_key, book.model_dump_json(), ex=3600)
-            print(f'Worker {worker_id} Parsed and cached: {url}')
-            return self.request.id
-
-        raise ValueError(f'Failed to parse book: {url}')
-
-    except Exception as exc:
-        print(f'Task {self.request.id} error: {exc}')
-        raise self.retry(exc=exc)
+    # Store in Redis cache with task_id as key
+    cache_key = f'book:{self.request.id}'
+    cache.set(cache_key, book.model_dump_json(), ex=3600)
+    print(f'Worker {worker_id} Parsed and cached: {url}')
+    return self.request.id
 
 
 @app.task(base=DatabaseTask, bind=True)

@@ -177,6 +177,41 @@ Stage 3: Heavy
 - `task_time_limit=600s` — kill hung tasks after 10 minutes
 - `worker_max_tasks_per_child=100` — restart worker to clean memory
 
+### Error Handling and Retries
+A failed page load is either **permanent** (repeating cannot help) or **temporary** (it may pass on its own).
+A permanent error fails the task at once, without retries, and the real reason reaches the scraper summary
+(`HTTP 404: <url>`). A temporary error is retried up to `MAX_RETRIES` times (5 s pause between book retries, 1 s
+between listing retries). Only errors known to be permanent stop the retries: everything else is retried, so a rare
+failure does not lose a book.
+
+| Situation | Class | Retried |
+|-----------|-------|---------|
+| HTTP 2xx | success | — |
+| HTTP 4xx except 408 and 429 (404, 403, 410, ...) | permanent | no |
+| Book page data in an unexpected format (unknown currency, rating outside `One`..`Five`, availability without a number, `Book` validation error) | permanent | no |
+| No response | temporary | yes |
+| HTTP 5xx, 408, 429 | temporary | yes |
+| Any other HTTP status (1xx, 3xx without a redirect) | temporary | yes |
+| Playwright timeout, network error (`net::ERR_*`), browser error | temporary | yes |
+| Redis write error or any other unexpected exception | temporary | yes |
+
+A book that still fails after the last retry (or fails permanently) is not saved; it is reported with its URL and
+the reason in the final summary of the scraper run.
+
+**Where the decision logic lives**
+
+| Decision | Place |
+|----------|-------|
+| HTTP status → permanent / temporary | `parsers.check_response_status` (the status table above; `TEMPORARY_CLIENT_ERRORS` = 408, 429) |
+| Unexpected page data → permanent | `parsers.parse_book_page`: the `ValueError` from the normalization in `models.py` (price, rating, availability, `Book` validation) is re-raised as `PermanentScrapeError` |
+| Exception types | `exceptions.py`: `PermanentScrapeError`, `TemporaryScrapeError`; they are only markers and contain no logic. `TemporaryScrapeError` is not checked anywhere: retrying is the default for everything that is not permanent |
+| Book task: retry or fail | `tasks.parse_book` decorator: `autoretry_for=(Exception,)`, `dont_autoretry_for=(PermanentScrapeError,)`, `max_retries=MAX_RETRIES`, `default_retry_delay=5` |
+| Listing page: retry or stop | `parsers.load_listing_page`: `except PermanentScrapeError: raise` (no retries), any other error is retried `MAX_RETRIES` times with `RETRY_PAUSE` |
+| Failed tasks in the run summary | `cli.wait_for_tasks` and `cli.log_wait_result`: one WARNING with the URL and the reason per failed book |
+
+To change what counts as permanent, edit `check_response_status` (statuses) or `parse_book_page` (page data); to
+change how many times and how often a book is retried, change `MAX_RETRIES` and `default_retry_delay`.
+
 ## 📝 Project Structure
 
 ```
@@ -186,7 +221,8 @@ book-scraper/
 │   ├── launcher.py          # Local launcher (book-scraper-local)
 │   ├── celery_app.py        # Celery configuration
 │   ├── tasks.py             # Celery task definitions
-│   ├── parsers.py           # Book parsing logic (async)
+│   ├── parsers.py           # Book parsing logic (async), HTTP status classification
+│   ├── exceptions.py        # Permanent / temporary scraping errors
 │   └── config.py            # Pydantic settings
 ├── tests/                   # Tests
 ├── pyproject.toml           # Poetry dependencies
