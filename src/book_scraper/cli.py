@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 from celery import current_app
 from celery.result import AsyncResult
-from celery.exceptions import TimeLimitExceeded, SoftTimeLimitExceeded
 
 from book_scraper.config import logging_settings, scraper_settings
 from book_scraper.models import ListingResult
@@ -188,16 +187,6 @@ def main():
         logger.exception('Database write failed or timed out: %s', exc)
 
     logger.info('Monitoring tasks via Flower: http://localhost:5555')
-
-    print('Flushing remaining books to database...')
-    flush_task = collect_and_save.delay()
-
-    # Дождись завершения flush_task (не полагаясь на beat)
-    try:
-        flush_task.get(timeout=scraper_settings.services_stop_timeout)
-        print('Final flush completed')
-    except (TimeLimitExceeded, SoftTimeLimitExceeded) as e:
-        print(f'⚠️ Task timeout: {e}')
 
     # Ждем завершения всех задач
     if wait_for_queue_empty(timeout=scraper_settings.services_stop_timeout,
