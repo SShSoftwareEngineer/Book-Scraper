@@ -6,6 +6,7 @@ to a database. It orchestrates the entire workflow, including URL extraction, ta
 import argparse
 import asyncio
 import logging
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -21,6 +22,12 @@ from book_scraper.tasks import parse_book, collect_and_save
 from book_scraper.celery_app import app
 
 logger = logging.getLogger(__name__)
+
+# Exit codes of the scraper
+# Коды возврата скрейпера
+EXIT_OK = 0  # everything is parsed and saved / всё разобрано и сохранено
+EXIT_FAILED = 1  # fatal: no URLs, nothing parsed or the database write failed / фатально
+EXIT_PARTIAL = 2  # parsed books are saved, but some books or listings were skipped / частично
 
 
 def parse_args() -> argparse.Namespace:
@@ -216,10 +223,13 @@ def log_wait_result(stage: str, failure_label: str, outcome: WaitResult, show_un
                 stage, outcome.succeeded, len(outcome.failed), len(outcome.unfinished), outcome.total)
 
 
-def flush_cache_to_db() -> None:
+def flush_cache_to_db() -> bool:
     """
     Save the books left in the Redis cache to the database and wait for the write tasks to finish
     Сохраняет книги из кэша Redis в БД и дожидается завершения задач записи
+
+    Returns:
+        bool: True if collecting and every database write batch finished successfully
     """
     idle_timeout = scraper_settings.task_wait_timeout
     poll_interval = scraper_settings.task_poll_interval
@@ -228,13 +238,67 @@ def flush_cache_to_db() -> None:
     flush = wait_for_tasks([('collect_and_save', flush_task)], idle_timeout, poll_interval, what='collect task')
     if flush.failed or flush.unfinished:
         log_wait_result('Collecting books', 'Collecting books failed', flush)
-        return
+        return False
 
     batch_ids = cast(list[str], flush_task.result)
     batches: list[tuple[str, AsyncResult]] = [
         (f'batch {task_id}', AsyncResult(task_id, app=app)) for task_id in batch_ids]
     writes = wait_for_tasks(batches, idle_timeout, poll_interval, what='database write batches')
     log_wait_result('Database write', 'Database write failed', writes)
+    return not writes.failed and not writes.unfinished
+
+
+def evaluate_run(listings: list[ListingResult], parsing: WaitResult, saved: bool) -> tuple[int, list[str]]:
+    """
+    Decide the exit code of the run from its results: fatal problems give EXIT_FAILED, skipped books or listings
+    give EXIT_PARTIAL, otherwise EXIT_OK
+    Определяет код возврата по результатам запуска: фатальные проблемы - EXIT_FAILED, пропущенные книги или
+    листинги - EXIT_PARTIAL, иначе EXIT_OK
+
+    Args:
+        listings: Crawl results
+        parsing: Result of waiting for the parsing tasks
+        saved: Result of `flush_cache_to_db`
+
+    Returns:
+        tuple[int, list[str]]: Exit code and the reasons why it is not EXIT_OK
+    """
+    fatal: list[str] = []
+    partial: list[str] = []
+    if not saved:
+        fatal.append('database write failed or did not finish')
+    not_parsed = len(parsing.failed) + len(parsing.unfinished)
+    details = f'{len(parsing.failed)} failed, {len(parsing.unfinished)} not finished'
+    if parsing.total and not parsing.succeeded:
+        fatal.append(f'no book was parsed ({details})')
+    elif not_parsed:
+        partial.append(f'{not_parsed} of {parsing.total} book(s) not parsed ({details})')
+    incomplete = sum(1 for listing in listings if not listing.complete)
+    if incomplete:
+        partial.append(f'{incomplete} of {len(listings)} listing(s) read incompletely')
+    if fatal:
+        return EXIT_FAILED, fatal + partial
+    if partial:
+        return EXIT_PARTIAL, partial
+    return EXIT_OK, []
+
+
+def log_run_result(code: int, reasons: list[str], parsing: WaitResult) -> None:
+    """
+    Log the final line of the run: OK / PARTIAL / FAILED with the reasons
+    Логирует итоговую строку запуска: OK / PARTIAL / FAILED с причинами
+
+    Args:
+        code: Exit code from `evaluate_run`
+        reasons: Reasons from `evaluate_run`
+        parsing: Result of waiting for the parsing tasks
+    """
+    if code == EXIT_OK:
+        logger.info('Run result: OK (exit code %s), %s book(s) parsed and saved', code, parsing.succeeded)
+    elif code == EXIT_PARTIAL:
+        logger.warning('Run result: PARTIAL (exit code %s): %s', code, '; '.join(reasons))
+    else:
+        logger.error('Run result: FAILED (exit code %s): %s', code, '; '.join(reasons))
 
 
 def check_wait_settings() -> None:
@@ -251,8 +315,13 @@ def check_wait_settings() -> None:
             scraper_settings.task_timeout, scraper_settings.max_retries, TASK_RETRY_DELAY)
 
 
-def main():
-    """Main execution flow"""
+def main() -> int:
+    """
+    Main execution flow
+
+    Returns:
+        int: Exit code: EXIT_OK (0), EXIT_FAILED (1) or EXIT_PARTIAL (2), see `evaluate_run`
+    """
     args = parse_args()
     configure_logging(args.loglevel, args.logfile)
     check_wait_settings()
@@ -264,17 +333,17 @@ def main():
         listings = book_urls_parser()
     except (asyncio.TimeoutError, asyncio.CancelledError) as err:
         logger.error('Failed to extract URLs: %s', err)
-        return
+        return EXIT_FAILED
     except Exception as err:  # pylint: disable=broad-exception-caught
         logger.exception('Failed to extract URLs: %s', err)
-        return
+        return EXIT_FAILED
 
     book_urls, duplicates = unique_urls(listings)
     log_listings_summary(listings, len(book_urls), duplicates)
 
     if not book_urls:
         logger.error('No book URLs collected, nothing to parse. Exiting.')
-        return
+        return EXIT_FAILED
 
     # Send parsing tasks to Celery workers
     logger.info('Sending %s parsing tasks to Celery workers...', len(book_urls))
@@ -294,18 +363,25 @@ def main():
 
     # Final flush - save the books left in the cache and wait for the database write
     logger.info('Flushing remaining books to database...')
-    flush_cache_to_db()
+    saved = flush_cache_to_db()
+
+    code, reasons = evaluate_run(listings, parsing, saved)
+    log_run_result(code, reasons, parsing)
 
     logger.info('Monitoring tasks via Flower: http://localhost:5555')
 
     if Path('/.dockerenv').exists():
         print('\n' + '=' * 70)
-        print('✅ SCRAPING DEMONSTRATION COMPLETE')
+        if code == EXIT_OK:
+            print('✅ SCRAPING DEMONSTRATION COMPLETE')
+        else:
+            print(f'⚠️ SCRAPING FINISHED WITH PROBLEMS (exit code {code}), see the log above')
         print('=' * 70)
         print('\nTo stop all services, run from your host:')
         print('  docker-compose down')
     logger.info('Scraper finished.')
+    return code
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

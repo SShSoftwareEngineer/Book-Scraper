@@ -7,6 +7,8 @@ batching mechanics, and PostgreSQL database persistence in the task's module.
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from book_scraper import tasks
 
 
@@ -211,7 +213,7 @@ def test_bulk_save_to_db_skips_invalid_json(monkeypatch):
 
 
 def test_bulk_save_to_db_rolls_back_and_keeps_cache_on_database_error(monkeypatch):
-    """ Test that `bulk_save_to_db` triggers rollback and preserves cache upon database error. """
+    """ Test that `bulk_save_to_db` rolls back, keeps the cache and raises the error upon database error. """
     fake_cache = FakeCache(values={
         'book:1': json.dumps(make_book()),
     })
@@ -226,9 +228,9 @@ def test_bulk_save_to_db_rolls_back_and_keeps_cache_on_database_error(monkeypatc
     monkeypatch.setattr(tasks.bulk_save_to_db, DB_CURSOR, object())
     monkeypatch.setattr(tasks.bulk_save_to_db, DB_CONNECTION, fake_connection)
 
-    saved_count = tasks.bulk_save_to_db.run(['1'])
+    with pytest.raises(tasks.psycopg2.DatabaseError):
+        tasks.bulk_save_to_db.run(['1'])
 
-    assert saved_count == 0
     assert fake_connection.committed is False
     assert fake_connection.rolled_back is True
     assert not fake_cache.deleted

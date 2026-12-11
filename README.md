@@ -272,6 +272,22 @@ the reason in the final summary of the scraper run.
 To change what counts as permanent, edit `check_response_status` (statuses) or `parse_book_page` (page data); to
 change how many times and how often a book is retried, change `MAX_RETRIES` and `config.TASK_RETRY_DELAY`.
 
+### Exit Codes
+The scraper (`book-scraper`, `python -m book_scraper`) ends with a code that tells how the run went; the last log line
+says the same in words (`Run result: OK / PARTIAL / FAILED` with the reasons).
+
+| Code | Meaning | When |
+|------|---------|------|
+| `0` | OK | Every book was parsed and saved |
+| `1` | Failed | No book URL could be collected; or the database write failed or did not finish (the books stay in the cache); or no book was parsed |
+| `2` | Partial | The parsed books are saved, but some books were not parsed (404, timeout after the retries, not finished in time) or some listings / categories were read incompletely |
+
+A fatal problem (`1`) wins over a partial one (`2`). The decision logic is `cli.evaluate_run`. When the scraper runs
+in Docker, the completion banner is printed only for code `0`; otherwise a line about the problems is printed instead.
+The local launcher shows the code in its final banner; passing it on as the launcher's own exit code is planned
+(ROADMAP 5.1). A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
+reason) instead of returning 0, so the scraper can see it.
+
 ## 📝 Project Structure
 
 ```

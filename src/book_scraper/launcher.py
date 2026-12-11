@@ -334,7 +334,11 @@ def main():
 
         # Step 5: Stopping all services
         print('\n' + '=' * 70)
-        print(f'✅ SCRAPER COMPLETED {exit_code=}')
+        if exit_code == 0:
+            print(f'✅ SCRAPER COMPLETED {exit_code=}')
+        else:
+            # 1 = failed, 2 = partial (see "Exit Codes" in the README)
+            print(f'⚠️ SCRAPER FINISHED WITH PROBLEMS {exit_code=}, see the log above')
         print('=' * 70)
 
         # Останови сервисы автоматически

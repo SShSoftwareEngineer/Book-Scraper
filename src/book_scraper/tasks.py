@@ -212,7 +212,10 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
         task_ids: List of task IDs (cache keys)
 
     Returns:
-        int: Number of books saved
+        int: Number of books processed in the batch
+
+    Raises:
+        psycopg2.DatabaseError: If the database write fails; the batch is rolled back and its books stay in the cache
     """
     if not task_ids:
         return 0
@@ -269,10 +272,13 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
             cache.delete(*cache_keys_to_delete)
     # Перехватываем специализированные ошибки PostgreSQL
     except psycopg2.DatabaseError as db_err:
-        error_count += len(batch_buffer)
-        logger.exception('Database write error, %s books not saved: %s', len(batch_buffer), db_err)
-        self.db_connection.rollback()
-        return 0
+        logger.error('Database write error, %s books not saved (they stay in the cache): %s',
+                     len(batch_buffer), db_err)
+        # A broken connection may fail to roll back too; the original error is the one to report
+        # Сломанное соединение может не выполнить и rollback; сообщать нужно исходную ошибку
+        with contextlib.suppress(psycopg2.Error):
+            self.db_connection.rollback()
+        raise
 
     saved_count = len(batch_buffer)
     inserted_count = len(inserted_rows)
