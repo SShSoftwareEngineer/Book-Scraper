@@ -214,7 +214,7 @@
   только при коде 0, иначе одна строка о проблемах; подсказка про `docker-compose down` остаётся в обоих случаях.
   (7) Строка «Database write complete: 0 successful (of 0)» (когда книги уже записал Beat) не меняется: это честный
   итог финального flush. Соединение `DatabaseTask` не пересоздаётся после рестарта БД: теперь это видно как
-  `FAILURE`, исправление - в 4.2.
+  `FAILURE`, исправление - в 4.3.
   **Результат:** `cli.py` - константы `EXIT_OK/EXIT_FAILED/EXIT_PARTIAL`, `evaluate_run` (чистая функция: код и список
   причин), `log_run_result` (итоговая строка), `flush_cache_to_db` возвращает признак успеха, `main() -> int`,
   `sys.exit(main())` в `cli.py` и `__main__.py`, баннер Docker по коду; `tasks.py` - `bulk_save_to_db` при
