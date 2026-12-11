@@ -207,7 +207,7 @@ wait for the writes, log the summary
 Details:
 - **Books are written after the parsing, not during it.** The scraper submits all parsing tasks at once and the queue
   is FIFO, so the collecting and writing tasks (including Beat ticks) wait behind the parsing tasks. Writing in
-  portions during the parsing is not planned (ROADMAP 3.8).
+  portions during the parsing is not planned (item 3.8 in `docs/archive/stage-3-celery-reliability.md`).
 - **A cache key is deleted only after the database commit.** If the write fails, the books stay in the cache and are
   saved by the next final flush or Beat tick; after 1 hour the keys expire (the books can be scraped again).
 - **Repeated writes are harmless.** The final flush and a Beat tick may take the same keys; the second write inserts
