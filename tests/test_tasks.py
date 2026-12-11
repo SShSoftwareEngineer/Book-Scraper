@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from book_scraper import tasks
 
 
-EXECUTE_BATCH = 'execute_batch'
+EXECUTE_VALUES = 'execute_values'
 DB_CURSOR = '_db_cursor'
 DB_CONNECTION = '_db_connection'
 
@@ -137,25 +137,51 @@ def test_bulk_save_to_db_writes_valid_books_as_one_batch(monkeypatch):
     fake_connection = FakeConnection()
     executed = {}
 
-    def fake_execute_batch(cursor, sql, rows):
+    def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
         executed['cursor'] = cursor
         executed['sql'] = sql
         executed['rows'] = rows
+        executed['fetch'] = fetch
+        _ = page_size
+        return [(index,) for index, _ in enumerate(rows, start=1)]
 
     monkeypatch.setattr(tasks, 'cache', fake_cache)
-    monkeypatch.setattr(tasks, EXECUTE_BATCH, fake_execute_batch)
+    monkeypatch.setattr(tasks, EXECUTE_VALUES, fake_execute_values)
     monkeypatch.setattr(tasks.bulk_save_to_db, DB_CURSOR, object())
     monkeypatch.setattr(tasks.bulk_save_to_db, DB_CONNECTION, fake_connection)
 
     saved_count = tasks.bulk_save_to_db.run(['1', '2'])
 
     assert saved_count == 2
+    assert executed['fetch'] is True
     assert len(executed['rows']) == 2
     assert executed['rows'][0][0] == 'First'
     assert executed['rows'][1][0] == 'Second'
     assert fake_connection.committed is True
     assert fake_connection.rolled_back is False
     assert fake_cache.deleted == ('book:1', 'book:2')
+
+
+def test_bulk_save_to_db_counts_only_inserted_rows_as_new(monkeypatch, caplog):
+    """ Test that the log counts the rows really inserted and the books that were already in the database. """
+    fake_cache = FakeCache(values={
+        'book:1': json.dumps(make_book(title='Old', url='https://example.test/old')),
+        'book:2': json.dumps(make_book(title='New', url='https://example.test/new')),
+    })
+
+    def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
+        _ = (cursor, sql, rows, page_size, fetch)
+        return [(7,)]  # only one of two rows was inserted, the other one hit ON CONFLICT DO NOTHING
+
+    monkeypatch.setattr(tasks, 'cache', fake_cache)
+    monkeypatch.setattr(tasks, EXECUTE_VALUES, fake_execute_values)
+    monkeypatch.setattr(tasks.bulk_save_to_db, DB_CURSOR, object())
+    monkeypatch.setattr(tasks.bulk_save_to_db, DB_CONNECTION, FakeConnection())
+
+    with caplog.at_level('INFO'):
+        tasks.bulk_save_to_db.run(['1', '2'])
+
+    assert 'Saved 1 new books to database (1 already in database, 0 errors)' in caplog.text
 
 
 def test_bulk_save_to_db_skips_invalid_json(monkeypatch):
@@ -166,12 +192,13 @@ def test_bulk_save_to_db_skips_invalid_json(monkeypatch):
     fake_connection = FakeConnection()
     executed = {}
 
-    def fake_execute_batch(cursor, sql, rows):
+    def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
         executed['rows'] = rows
-        _ = (cursor, sql, rows)
+        _ = (cursor, sql, page_size, fetch)
+        return [(1,)]
 
     monkeypatch.setattr(tasks, 'cache', fake_cache)
-    monkeypatch.setattr(tasks, EXECUTE_BATCH, fake_execute_batch)
+    monkeypatch.setattr(tasks, EXECUTE_VALUES, fake_execute_values)
     monkeypatch.setattr(tasks.bulk_save_to_db, DB_CURSOR, object())
     monkeypatch.setattr(tasks.bulk_save_to_db, DB_CONNECTION, fake_connection)
 
@@ -190,12 +217,12 @@ def test_bulk_save_to_db_rolls_back_and_keeps_cache_on_database_error(monkeypatc
     })
     fake_connection = FakeConnection()
 
-    def fake_execute_batch(cursor, sql, rows):
-        _ = (cursor, sql, rows)
+    def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
+        _ = (cursor, sql, rows, page_size, fetch)
         raise tasks.psycopg2.DatabaseError('boom')
 
     monkeypatch.setattr(tasks, 'cache', fake_cache)
-    monkeypatch.setattr(tasks, EXECUTE_BATCH, fake_execute_batch)
+    monkeypatch.setattr(tasks, EXECUTE_VALUES, fake_execute_values)
     monkeypatch.setattr(tasks.bulk_save_to_db, DB_CURSOR, object())
     monkeypatch.setattr(tasks.bulk_save_to_db, DB_CONNECTION, fake_connection)
 

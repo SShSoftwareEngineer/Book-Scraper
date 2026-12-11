@@ -192,6 +192,35 @@ def run_scraper() -> int:
         return 1
 
 
+def wait_for_cache_drain() -> None:
+    """
+    Wait until the books left in the cache are saved, so that stopping the services does not strand them
+    (Celery Beat saves them on its next tick; normally the cache is empty and there is no wait)
+    Ждёт, пока книги, оставшиеся в кэше, будут сохранены, чтобы остановка сервисов их не бросила
+    (Celery Beat сохранит их на следующем тике; обычно кэш пуст и ожидания нет)
+    """
+    timeout = scraper_settings.collect_interval + 15
+    try:
+        cache = redis.Redis(host=redis_settings.host, port=redis_settings.port, db=redis_settings.cache_db,
+                            socket_timeout=2, decode_responses=True)  # type: ignore[call-arg]
+
+        def books_left() -> int:
+            return sum(1 for _ in cache.scan_iter(match='book:*', count=100))  # pylint: disable=no-member
+
+        remaining = books_left()
+        if not remaining:
+            return
+        print(f'\n{remaining} book(s) left in the cache, waiting up to {timeout:g} s for Celery Beat to save them...')
+        deadline = time.monotonic() + timeout
+        while remaining and time.monotonic() < deadline:
+            time.sleep(2)
+            remaining = books_left()
+        print('Cache is empty, all books are saved\n' if not remaining
+              else f'{remaining} book(s) are still in the cache, they will be saved on the next run\n')
+    except (RedisConnectionError, OSError) as err:
+        print(f'Could not check the cache: {err}\n')
+
+
 def print_status() -> None:
     """Print current services status"""
     print('\n' + '=' * 70)
@@ -297,6 +326,11 @@ def main():
 
         # Step 4: Run scraper
         exit_code = run_scraper()
+
+        # Give Beat (the safety net) a chance to save the books left in the cache, e.g. after a crashed scraper
+        # Даём Beat (страховке) шанс сохранить книги, оставшиеся в кэше, например после упавшего скрейпера
+        if beat_proc:
+            wait_for_cache_drain()
 
         # Step 5: Stopping all services
         print('\n' + '=' * 70)

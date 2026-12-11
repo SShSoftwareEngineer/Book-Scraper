@@ -41,11 +41,19 @@ app.conf.update(
     # ограничено внутри parse_book (TASK_TIMEOUT)
     worker_pool='threads' if platform.system() in ['Windows', 'win32'] else 'prefork',
 
-    # Periodic tasks schedule
+    # Periodic tasks schedule: a safety net that saves the books left in the cache (e.g. after a crashed scraper);
+    # the scraper itself saves everything at the end of its run.
+    # A tick that has not started within the interval is dropped (expires), so ticks do not pile up in the queue
+    # behind the parsing tasks.
+    # Периодические задачи: страховка, сохраняет книги, оставшиеся в кэше (например, после упавшего скрейпера);
+    # сам скрейпер сохраняет всё в конце работы.
+    # Тик, не начавший выполнение за интервал, отбрасывается (expires), поэтому тики не копятся в очереди за
+    # задачами парсинга.
     beat_schedule={
         'collect-and-save-books': {
             'task': 'book_scraper.tasks.collect_and_save',
             'schedule': scraper_settings.collect_interval,
+            'options': {'expires': scraper_settings.collect_interval},
         },
     },
 )

@@ -30,8 +30,9 @@ Professional-grade data extraction system demonstrating ETL principles, async pr
            │
            ▼
     ┌──────────────────────┐
-    │  Celery Beat         │  (periodic tasks)
-    │  (collect_and_save)  │
+    │  collect_and_save    │  (scraper at the end;
+    │  (+ Celery Beat as   │   Beat as a safety net)
+    │   a safety net)      │
     └──────┬───────────────┘
            │
            ▼
@@ -79,7 +80,7 @@ docker run -d -p 6379:6379 --name redis-book-scraper redis:8-alpine
 # Terminal 1: Celery Worker
 poetry run celery -A book_scraper.celery_app worker --loglevel=INFO --pool=threads
 
-# Terminal 2: Celery Beat (optional)
+# Terminal 2: Celery Beat (optional safety net: saves the books left in the cache after a crashed scraper)
 poetry run celery -A book_scraper.celery_app beat --loglevel=INFO
 
 # Terminal 3: Flower UI (optional)
@@ -122,9 +123,16 @@ docker compose down
    - Results cached in Redis
    
 4. **Database Write Phase**
-   - Periodic `collect_and_save` task batches cached results
-   - Writes to PostgreSQL with conflict handling
+   - At the end of its run the scraper calls `collect_and_save`, which batches the cached results, and waits for the
+     writes to finish: this is the main way to save the books and the only one that reports the result
+   - Celery Beat runs the same task every `COLLECT_INTERVAL` seconds (60 by default) as a **safety net**: it saves the
+     books left in the cache, e.g. after a crashed scraper. A tick that has not started within the interval is
+     dropped (`expires`), so ticks do not pile up behind the parsing tasks. It works where the worker and Beat run
+     all the time (Docker); the local launcher waits for the cache to drain before stopping the services
+   - Writes to PostgreSQL with conflict handling (`ON CONFLICT (url) DO NOTHING`); the log shows how many books were
+     really inserted and how many were already in the database
    - Cleanup from Redis cache
+   - Details: see "Saving Results to the Database" below
 
 ## 🔍 Monitoring
 
@@ -171,6 +179,48 @@ Stage 3: Heavy
 - Threads don't block each other on I/O (await releases GIL)
 - 3 threads × async Playwright = real parallelism for network operations
 - CPU parsing briefly holds GIL, but negligible overhead
+
+### Saving Results to the Database
+Parsing and database writing are separate: worker threads only parse and put every book into the Redis cache; a
+separate task writes the cached books to PostgreSQL in batches.
+
+```
+scraper (cli.py)                worker threads                          Redis cache (DB 2)      PostgreSQL
+─────────────────               ───────────────                         ──────────────────      ──────────
+crawl listings
+submit parse_book × N  ───────► parse_book (Playwright)  ─────────────► book:<task id>
+                                                                        (kept for 1 hour)
+wait for all parsing tasks
+collect_and_save.delay() ─────► collect_and_save: scan book:*, split into BATCH_SIZE chunks
+                                bulk_save_to_db (per chunk) ◄── read ── book:<task id>
+                                INSERT ... ON CONFLICT (url) DO NOTHING ──────────────────────► books
+                                delete the saved keys (only after the commit) ─► book:<task id>
+wait for the writes, log the summary
+```
+
+| Mechanism | When it runs | What it does | Why it exists |
+|-----------|--------------|--------------|---------------|
+| `parse_book` task | For every book URL, on a worker thread | Parses the page and stores the book JSON in the cache under `book:<task id>` for 1 hour | Separates scraping from database writes, so books can be inserted in batches |
+| **Final flush** (`cli.flush_cache_to_db`) | Once, when all parsing tasks have finished (also after the idle timeout `TASK_WAIT_TIMEOUT`) | Runs `collect_and_save`, waits for every batch write and logs the result | **The main way to save.** The only mechanism that knows when the writing is done and can report it |
+| **Beat safety net** (`collect_and_save` every `COLLECT_INTERVAL`, 60 s by default) | Periodically, while the worker and Beat are running | Runs the same `collect_and_save` task | A safety net for books left in the cache, e.g. when the scraper crashed before its final flush. A normal run does not need it |
+
+Details:
+- **Books are written after the parsing, not during it.** The scraper submits all parsing tasks at once and the queue
+  is FIFO, so the collecting and writing tasks (including Beat ticks) wait behind the parsing tasks. Writing in
+  portions during the parsing is not planned (ROADMAP 3.8).
+- **A cache key is deleted only after the database commit.** If the write fails, the books stay in the cache and are
+  saved by the next final flush or Beat tick; after 1 hour the keys expire (the books can be scraped again).
+- **Repeated writes are harmless.** The final flush and a Beat tick may take the same keys; the second write inserts
+  nothing (`ON CONFLICT (url) DO NOTHING`). The log line `Saved N new books to database (M already in database, K
+  errors)` counts the rows that were really inserted (`N`) and the books that were already there (`M`). A Beat tick
+  that has not started within `COLLECT_INTERVAL` is dropped (`expires`), so ticks do not pile up in the queue.
+- **After a crashed scraper** the leftover books are saved by a Beat tick (Docker: worker and Beat run all the time)
+  or, at the latest, by the final flush of the next run, which takes every `book:*` key.
+- **Local launcher** (`book-scraper-local`) stops Beat together with the other services; if the cache still holds
+  books after the scraper, it first waits up to `COLLECT_INTERVAL` + 15 s for Beat to save them (no wait when the
+  cache is empty).
+- **Docker**: the `scraper` service runs once and exits; the worker and Beat keep running, so a Beat tick runs every
+  `COLLECT_INTERVAL` seconds and does nothing while the cache is empty.
 
 ### Fault Tolerance
 - `task_acks_late=True` — requeue tasks if worker dies

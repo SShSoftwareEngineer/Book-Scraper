@@ -12,7 +12,7 @@ from celery.utils.log import get_task_logger
 from celery import Task  # pylint: disable=import-error
 from playwright.async_api import async_playwright  # pylint: disable=import-error
 import psycopg2  # pylint: disable=import-error
-from psycopg2.extras import Json, execute_batch  # pylint: disable=import-error
+from psycopg2.extras import Json, execute_values  # pylint: disable=import-error
 from book_scraper.celery_app import app, cache
 from book_scraper.config import TASK_RETRY_DELAY, scraper_settings, db_settings
 from book_scraper.exceptions import PermanentScrapeError, TemporaryScrapeError
@@ -251,16 +251,18 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
         cache_keys_to_delete.append(cache_key)
 
     if not batch_buffer:
-        logger.info('Saved 0 books to database (%s errors)', error_count)
+        logger.info('Saved 0 new books to database (0 already in database, %s errors)', error_count)
         return 0
 
     # 2. Выполняем операцию с базой данных
+    # RETURNING gives the rows that were really inserted; the rest of the batch was already in the database
+    # RETURNING возвращает реально вставленные строки; остальные книги батча уже были в БД
     try:
-        execute_batch(self.db_cursor, """
-                                      INSERT INTO books (title, category, price, rating, available,
-                                                         image_url, description, product_info, url)
-                                      VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (url) DO NOTHING
-                                      """, batch_buffer)
+        inserted_rows = execute_values(self.db_cursor, """
+                                       INSERT INTO books (title, category, price, rating, available,
+                                                          image_url, description, product_info, url)
+                                       VALUES %s ON CONFLICT (url) DO NOTHING RETURNING id
+                                       """, batch_buffer, page_size=len(batch_buffer), fetch=True)
 
         self.db_connection.commit()
         if cache_keys_to_delete:
@@ -273,14 +275,19 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
         return 0
 
     saved_count = len(batch_buffer)
-    logger.info('Saved %s books to database (%s errors)', saved_count, error_count)
+    inserted_count = len(inserted_rows)
+    logger.info('Saved %s new books to database (%s already in database, %s errors)',
+                inserted_count, saved_count - inserted_count, error_count)
     return saved_count
 
 
 @app.task
 def collect_and_save() -> list[str]:
     """
-    Periodic task: collect parsed books from Redis and save to database in batches
+    Collect parsed books from Redis and save them to database in batches. The scraper calls it at the end of its run
+    (the main way); Celery Beat calls it periodically as a safety net for books left in the cache.
+    Собирает разобранные книги из Redis и сохраняет их в БД батчами. Скрейпер вызывает её в конце работы
+    (основной способ); Celery Beat вызывает периодически как страховку для книг, оставшихся в кэше.
 
     Returns:
         list[str]: IDs of database write tasks
