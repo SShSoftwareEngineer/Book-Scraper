@@ -5,15 +5,17 @@ Optimized for Windows + Redis + Celery
 
 import json
 import asyncio
+import contextlib
 import threading
 from celery.utils.log import get_task_logger
 
 from celery import Task  # pylint: disable=import-error
 from playwright.async_api import async_playwright  # pylint: disable=import-error
 import psycopg2  # pylint: disable=import-error
-from psycopg2.extras import Json, execute_batch  # pylint: disable=import-error
+from psycopg2.extras import Json, execute_values  # pylint: disable=import-error
 from book_scraper.celery_app import app, cache
-from book_scraper.config import scraper_settings, db_settings
+from book_scraper.config import TASK_RETRY_DELAY, scraper_settings, db_settings
+from book_scraper.exceptions import PermanentScrapeError, TemporaryScrapeError
 from book_scraper.models import Book
 from book_scraper.parsers import parse_book_page
 
@@ -24,11 +26,58 @@ _thread_local = threading.local()
 logger = get_task_logger(__name__)
 
 
+async def close_browser(browser, playwright) -> None:
+    """
+    Close a browser and stop its Playwright driver; errors of an already dead browser are ignored
+    Закрывает браузер и останавливает драйвер Playwright; ошибки уже упавшего браузера игнорируются
+
+    Args:
+        browser: Playwright browser or None
+        playwright: Started Playwright driver or None
+    """
+    try:
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                await browser.close()
+    finally:
+        # The driver is stopped even if the attempt is cancelled while the browser is closing
+        # Драйвер останавливается, даже если попытку отменили во время закрытия браузера
+        if playwright is not None:
+            with contextlib.suppress(Exception):
+                await playwright.stop()
+
+
+async def reset_thread_browser() -> None:
+    """
+    Forget the Playwright objects cached for this thread and close them
+    Забывает объекты Playwright, закэшированные для этого потока, и закрывает их
+    """
+    browser = getattr(_thread_local, 'browser', None)
+    playwright = getattr(_thread_local, 'playwright', None)
+    # Delete before any await: a cancellation during the close must not leave a dead cache behind
+    # Удаляем до любого await: отмена во время закрытия не должна оставить мёртвый кэш
+    for attr in ('context', 'browser', 'playwright'):
+        if hasattr(_thread_local, attr):
+            delattr(_thread_local, attr)
+    await close_browser(browser, playwright)
+
+
 async def get_browser_context():
-    """Get or create Playwright browser context for current Celery worker thread."""
+    """
+    Get or create Playwright browser context for current Celery worker thread; a closed browser is replaced
+    Возвращает или создаёт контекст браузера Playwright для текущего потока воркера; закрытый браузер заменяется
+    """
     context = getattr(_thread_local, 'context', None)
-    if context is not None:
+    browser = getattr(_thread_local, 'browser', None)
+    if context is not None and browser is not None and browser.is_connected():
         return context
+    if context is not None:
+        # Chromium of this thread died (killed, out of memory, crashed): without a reset every task of the
+        # thread would fail on new_page() until the worker is restarted
+        # Chromium этого потока упал (убит, нехватка памяти, сбой): без сброса каждая задача потока падала бы
+        # на new_page() до перезапуска воркера
+        logger.warning('Browser of this thread was closed, starting a new one')
+        await reset_thread_browser()
     playwright = None
     browser = None
 
@@ -38,14 +87,8 @@ async def get_browser_context():
         browser = await playwright.chromium.launch(headless=True, args=['--disable-dev-shm-usage'])
 
         context = await browser.new_context()
-    except Exception:
-        if browser is not None:
-            await browser.close()
-        if playwright is not None:
-            await playwright.stop()
-        for attr in ('playwright', 'browser', 'context'):
-            if hasattr(_thread_local, attr):
-                delattr(_thread_local, attr)
+    except BaseException:  # also CancelledError: the attempt may be cancelled by the task time limit
+        await close_browser(browser, playwright)
         raise
 
     _thread_local.playwright = playwright
@@ -134,45 +177,44 @@ class DatabaseTask(Task):
         return self._db_cursor
 
 
-async def scrape_book_with_browser(url: str, worker_id: str) -> Book | None:
+async def scrape_book_with_browser(url: str) -> Book:
     """
-    Parse single book using async Playwright
+    Parse single book using async Playwright; the page is always closed, errors are passed to the caller
+    Разбирает одну книгу через async Playwright; страница закрывается всегда, ошибки передаются вызывающему
 
     Args:
         url: Book URL to parse
-        worker_id: Worker identifier for logging
 
     Returns:
-        Book | None: Parsed book or None if failed
+        Book: Parsed book
+
+    Raises:
+        PermanentScrapeError: If the page does not exist or has unexpected data (the task is not retried)
+        Exception: Any other error (the task is retried)
     """
-    result = None
     page = None
     try:
         context = await get_browser_context()
-        if context:
-            page = await context.new_page()
-
-            # Parse book using your async parser
-            book = await parse_book_page(page, url, worker_id)
-            result = book
-
-    except asyncio.TimeoutError:
-        print(f'Worker {worker_id} Timeout parsing: {url}')
-        result = None
-    except Exception as err:  # pylint: disable=broad-exception-caught
-        print(f'Worker {worker_id} Error parsing {url}: {err}')
-        result = None
+        page = await context.new_page()
+        return await parse_book_page(page, url)
     finally:
         if page:
-            await page.close()
+            # A failed close (e.g. a crashed browser) must not hide the real error
+            # Сбой закрытия (например, упавший браузер) не должен скрывать настоящую ошибку
+            with contextlib.suppress(Exception):
+                await page.close()
 
-    return result
 
-
-@app.task(bind=True, max_retries=scraper_settings.max_retries, default_retry_delay=5)
+@app.task(bind=True, autoretry_for=(Exception,), dont_autoretry_for=(PermanentScrapeError,),
+          max_retries=scraper_settings.max_retries, default_retry_delay=TASK_RETRY_DELAY)
 def parse_book(self, url: str):
     """
-    Parse single book and store result in Redis cache
+    Parse single book and store result in Redis cache. One attempt is limited by TASK_TIMEOUT (Celery time limits
+    do not work with the threads pool). Any error, including the timeout, is retried except PermanentScrapeError
+    (page not found, unexpected data): such a task fails at once with the real reason.
+    Разбирает одну книгу и кладёт результат в кэш Redis. Одна попытка ограничена TASK_TIMEOUT (лимиты времени Celery
+    не работают с пулом потоков). Любая ошибка, включая таймаут, повторяется, кроме PermanentScrapeError (страницы
+    нет, неожиданные данные): такая задача сразу падает с настоящей причиной.
 
     Args:
         self: Celery task instance
@@ -180,29 +222,25 @@ def parse_book(self, url: str):
 
     Returns:
         str: Task ID (used as cache key)
+
+    Raises:
+        TemporaryScrapeError: If the attempt did not finish within TASK_TIMEOUT (the task is retried)
     """
+    # Get or create event loop for this thread
+    loop = get_event_loop()
 
+    # Run async parser in thread's event loop; wait_for cancels the attempt and frees the thread on timeout
     try:
-        worker_id = self.request.hostname.split('@')[0] if self.request.hostname else 'unknown'
+        book = loop.run_until_complete(
+            asyncio.wait_for(scrape_book_with_browser(url), timeout=scraper_settings.task_timeout))
+    except TimeoutError as err:
+        raise TemporaryScrapeError(f'Timed out after {scraper_settings.task_timeout:g} s: {url}') from err
 
-        # Get or create event loop for this thread
-        loop = get_event_loop()
-
-        # Run async parser in thread's event loop
-        book = loop.run_until_complete(scrape_book_with_browser(url, worker_id))
-
-        if book:
-            # Store in Redis cache with task_id as key
-            cache_key = f'book:{self.request.id}'
-            cache.set(cache_key, book.model_dump_json(), ex=3600)
-            print(f'Worker {worker_id} Parsed and cached: {url}')
-            return self.request.id
-
-        raise ValueError(f'Failed to parse book: {url}')
-
-    except Exception as exc:
-        print(f'Task {self.request.id} error: {exc}')
-        raise self.retry(exc=exc)
+    # Store in Redis cache with task_id as key
+    cache_key = f'book:{self.request.id}'
+    cache.set(cache_key, book.model_dump_json(), ex=3600)
+    logger.debug('Parsed and cached: %s', url)
+    return self.request.id
 
 
 @app.task(base=DatabaseTask, bind=True)
@@ -215,7 +253,10 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
         task_ids: List of task IDs (cache keys)
 
     Returns:
-        int: Number of books saved
+        int: Number of books processed in the batch
+
+    Raises:
+        psycopg2.DatabaseError: If the database write fails; the batch is rolled back and its books stay in the cache
     """
     if not task_ids:
         return 0
@@ -236,7 +277,7 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
             book = json.loads(book_json)
         except json.JSONDecodeError as json_err:
             error_count += 1
-            print(f'Scraper data error (Invalid JSON): {json_err}')
+            logger.warning('Invalid JSON in cache for task %s: %s', task_id, json_err)
             # Здесь мы просто пропускаем битую книгу, rollback делать не нужно
             continue
 
@@ -254,36 +295,46 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
         cache_keys_to_delete.append(cache_key)
 
     if not batch_buffer:
-        print(f'Saved 0 books to database ({error_count} errors)')
+        logger.info('Saved 0 new books to database (0 already in database, %s errors)', error_count)
         return 0
 
     # 2. Выполняем операцию с базой данных
+    # RETURNING gives the rows that were really inserted; the rest of the batch was already in the database
+    # RETURNING возвращает реально вставленные строки; остальные книги батча уже были в БД
     try:
-        execute_batch(self.db_cursor, """
-                                      INSERT INTO books (title, category, price, rating, available,
-                                                         image_url, description, product_info, url)
-                                      VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (url) DO NOTHING
-                                      """, batch_buffer)
+        inserted_rows = execute_values(self.db_cursor, """
+                                       INSERT INTO books (title, category, price, rating, available,
+                                                          image_url, description, product_info, url)
+                                       VALUES %s ON CONFLICT (url) DO NOTHING RETURNING id
+                                       """, batch_buffer, page_size=len(batch_buffer), fetch=True)
 
         self.db_connection.commit()
         if cache_keys_to_delete:
             cache.delete(*cache_keys_to_delete)
     # Перехватываем специализированные ошибки PostgreSQL
     except psycopg2.DatabaseError as db_err:
-        error_count += len(batch_buffer)
-        print(f'Database write error: {db_err}')
-        self.db_connection.rollback()
-        return 0
+        logger.error('Database write error, %s books not saved (they stay in the cache): %s',
+                     len(batch_buffer), db_err)
+        # A broken connection may fail to roll back too; the original error is the one to report
+        # Сломанное соединение может не выполнить и rollback; сообщать нужно исходную ошибку
+        with contextlib.suppress(psycopg2.Error):
+            self.db_connection.rollback()
+        raise
 
     saved_count = len(batch_buffer)
-    print(f'Saved {saved_count} books to database ({error_count} errors)')
+    inserted_count = len(inserted_rows)
+    logger.info('Saved %s new books to database (%s already in database, %s errors)',
+                inserted_count, saved_count - inserted_count, error_count)
     return saved_count
 
 
 @app.task
 def collect_and_save() -> list[str]:
     """
-    Periodic task: collect parsed books from Redis and save to database in batches
+    Collect parsed books from Redis and save them to database in batches. The scraper calls it at the end of its run
+    (the main way); Celery Beat calls it periodically as a safety net for books left in the cache.
+    Собирает разобранные книги из Redis и сохраняет их в БД батчами. Скрейпер вызывает её в конце работы
+    (основной способ); Celery Beat вызывает периодически как страховку для книг, оставшихся в кэше.
 
     Returns:
         list[str]: IDs of database write tasks
@@ -302,7 +353,7 @@ def collect_and_save() -> list[str]:
     batch_size = scraper_settings.batch_size
     batches = [task_ids[i:i + batch_size] for i in range(0, len(task_ids), batch_size)]
 
-    print(f'Collecting {len(task_ids)} books in {len(batches)} batches')
+    logger.info('Collecting %s books in %s batches', len(task_ids), len(batches))
 
     # Send each batch to database writer
     batch_task_ids = []

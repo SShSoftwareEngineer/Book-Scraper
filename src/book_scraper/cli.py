@@ -6,19 +6,28 @@ to a database. It orchestrates the entire workflow, including URL extraction, ta
 import argparse
 import asyncio
 import logging
+import sys
 import time
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from celery import current_app
+from typing import cast
+from celery import states
 from celery.result import AsyncResult
-from celery.exceptions import TimeLimitExceeded, SoftTimeLimitExceeded
 
-from book_scraper.config import logging_settings, scraper_settings
+from book_scraper.config import TASK_RETRY_DELAY, logging_settings, scraper_settings
 from book_scraper.models import ListingResult
 from book_scraper.parsers import book_urls_parser
 from book_scraper.tasks import parse_book, collect_and_save
 from book_scraper.celery_app import app
 
 logger = logging.getLogger(__name__)
+
+# Exit codes of the scraper
+# Коды возврата скрейпера
+EXIT_OK = 0  # everything is parsed and saved / всё разобрано и сохранено
+EXIT_FAILED = 1  # fatal: no URLs, nothing parsed or the database write failed / фатально
+EXIT_PARTIAL = 2  # parsed books are saved, but some books or listings were skipped / частично
 
 
 def parse_args() -> argparse.Namespace:
@@ -100,29 +109,222 @@ def log_listings_summary(listings: list[ListingResult], unique_count: int, dupli
                 len(listings) - len(problems), len(listings), unique_count, duplicates)
 
 
-def wait_for_queue_empty(timeout=120, check_interval=10):
-    """ Wait until task queue is empty """
-    start_time = time.time()
+@dataclass
+class WaitResult:
+    """
+    Outcome of waiting for a group of Celery tasks
+    Итог ожидания группы задач Celery
 
-    while time.time() - start_time < timeout:
-        # Проверь количество задач в очереди
-        inspect = current_app.control.inspect()
-        active = inspect.active()
-
-        if not active or all(not tasks for tasks in active.values()):
-            return True
-
-        time.sleep(check_interval)
-
-    print(f'Timeout after {timeout}s')
-    return False
+    Attributes:
+        total: Number of tasks waited for
+        succeeded: Number of tasks finished successfully
+        failed: (label, error text) of every task that finished with an error
+        unfinished: Labels of the tasks that did not finish before the idle timeout
+    """
+    total: int
+    succeeded: int = 0
+    failed: list[tuple[str, str]] = field(default_factory=list)
+    unfinished: list[str] = field(default_factory=list)
 
 
-# pylint: disable=too-many-branches,too-many-statements,too-many-locals
-def main():
-    """Main execution flow"""
+def short_error(error: object, limit: int = 300) -> str:
+    """
+    Collapse an error text into one line of at most `limit` characters
+    Сворачивает текст ошибки в одну строку не длиннее `limit` символов
+    """
+    text = ' '.join(str(error).split())
+    return text if len(text) <= limit else text[:limit - 3] + '...'
+
+
+# pylint: disable=too-many-arguments,too-many-locals
+def wait_for_tasks(
+        items: Sequence[tuple[str, AsyncResult]],
+        idle_timeout: float,
+        poll_interval: float,
+        *,
+        what: str = 'tasks',
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+) -> WaitResult:
+    """
+    Wait until every task finishes by polling task states. The states PENDING (queued), STARTED and RETRY count as
+    not finished, so queued tasks and retries are waited for. Waiting stops early only when no task has finished for
+    `idle_timeout` seconds (a stuck worker or a lost task).
+    Ждёт завершения всех задач опросом их состояний. Состояния PENDING (в очереди), STARTED и RETRY считаются
+    незавершёнными, поэтому очередь и повторы дожидаются. Ожидание прерывается, только если ни одна задача не
+    завершилась за `idle_timeout` секунд (зависший воркер или потерянная задача).
+
+    Args:
+        items: (label, result) pairs; the label (URL or task name) is used in logs and in the outcome
+        idle_timeout: Seconds without any finished task after which waiting stops
+        poll_interval: Seconds between two checks
+        what: Name of the tasks for log messages
+        sleep: Pause function (replaced in tests)
+        clock: Monotonic clock (replaced in tests)
+
+    Returns:
+        WaitResult: Counts of successful, failed and unfinished tasks
+    """
+    outcome = WaitResult(total=len(items))
+    pending = list(items)
+    last_progress = clock()
+    logged_done = 0
+
+    while pending:
+        still_pending = []
+        for label, result in pending:
+            state = result.state
+            if state not in states.READY_STATES:
+                still_pending.append((label, result))
+            elif state == states.SUCCESS:
+                outcome.succeeded += 1
+            else:
+                outcome.failed.append((label, short_error(result.result)))
+        finished_now = len(pending) - len(still_pending)
+        pending = still_pending
+
+        done = outcome.total - len(pending)
+        if finished_now:
+            last_progress = clock()
+        if done != logged_done:
+            logged_done = done
+            logger.info('Progress: %s/%s %s finished (%s successful, %s failed)',
+                        done, outcome.total, what, outcome.succeeded, len(outcome.failed))
+        if not pending:
+            break
+        if clock() - last_progress >= idle_timeout:
+            outcome.unfinished = [label for label, _ in pending]
+            logger.warning('Stopped waiting for %s: no task finished for %s s, %s of %s not finished',
+                           what, idle_timeout, len(pending), outcome.total)
+            break
+        sleep(poll_interval)
+
+    return outcome
+
+
+def log_wait_result(stage: str, failure_label: str, outcome: WaitResult, show_unfinished: int = 10) -> None:
+    """
+    Log the outcome of a waiting stage: one INFO summary line and a WARNING for every failed and unfinished task
+    Логирует итог этапа ожидания: одна строка INFO и WARNING на каждую упавшую и недождавшуюся задачу
+
+    Args:
+        stage: Name of the stage for the summary line
+        failure_label: Prefix of the WARNING for a failed task
+        outcome: Result of `wait_for_tasks`
+        show_unfinished: How many unfinished tasks to list one by one (the rest is counted only)
+    """
+    for label, error in outcome.failed:
+        logger.warning('%s: %s: %s', failure_label, label, error)
+    for label in outcome.unfinished[:show_unfinished]:
+        logger.warning('Not finished in time: %s', label)
+    if len(outcome.unfinished) > show_unfinished:
+        logger.warning('...and %s more not finished', len(outcome.unfinished) - show_unfinished)
+    logger.info('%s complete: %s successful, %s failed, %s not finished (of %s)',
+                stage, outcome.succeeded, len(outcome.failed), len(outcome.unfinished), outcome.total)
+
+
+def flush_cache_to_db() -> bool:
+    """
+    Save the books left in the Redis cache to the database and wait for the write tasks to finish
+    Сохраняет книги из кэша Redis в БД и дожидается завершения задач записи
+
+    Returns:
+        bool: True if collecting and every database write batch finished successfully
+    """
+    idle_timeout = scraper_settings.task_wait_timeout
+    poll_interval = scraper_settings.task_poll_interval
+
+    flush_task = collect_and_save.delay()
+    flush = wait_for_tasks([('collect_and_save', flush_task)], idle_timeout, poll_interval, what='collect task')
+    if flush.failed or flush.unfinished:
+        log_wait_result('Collecting books', 'Collecting books failed', flush)
+        return False
+
+    batch_ids = cast(list[str], flush_task.result)
+    batches: list[tuple[str, AsyncResult]] = [
+        (f'batch {task_id}', AsyncResult(task_id, app=app)) for task_id in batch_ids]
+    writes = wait_for_tasks(batches, idle_timeout, poll_interval, what='database write batches')
+    log_wait_result('Database write', 'Database write failed', writes)
+    return not writes.failed and not writes.unfinished
+
+
+def evaluate_run(listings: list[ListingResult], parsing: WaitResult, saved: bool) -> tuple[int, list[str]]:
+    """
+    Decide the exit code of the run from its results: fatal problems give EXIT_FAILED, skipped books or listings
+    give EXIT_PARTIAL, otherwise EXIT_OK
+    Определяет код возврата по результатам запуска: фатальные проблемы - EXIT_FAILED, пропущенные книги или
+    листинги - EXIT_PARTIAL, иначе EXIT_OK
+
+    Args:
+        listings: Crawl results
+        parsing: Result of waiting for the parsing tasks
+        saved: Result of `flush_cache_to_db`
+
+    Returns:
+        tuple[int, list[str]]: Exit code and the reasons why it is not EXIT_OK
+    """
+    fatal: list[str] = []
+    partial: list[str] = []
+    if not saved:
+        fatal.append('database write failed or did not finish')
+    not_parsed = len(parsing.failed) + len(parsing.unfinished)
+    details = f'{len(parsing.failed)} failed, {len(parsing.unfinished)} not finished'
+    if parsing.total and not parsing.succeeded:
+        fatal.append(f'no book was parsed ({details})')
+    elif not_parsed:
+        partial.append(f'{not_parsed} of {parsing.total} book(s) not parsed ({details})')
+    incomplete = sum(1 for listing in listings if not listing.complete)
+    if incomplete:
+        partial.append(f'{incomplete} of {len(listings)} listing(s) read incompletely')
+    if fatal:
+        return EXIT_FAILED, fatal + partial
+    if partial:
+        return EXIT_PARTIAL, partial
+    return EXIT_OK, []
+
+
+def log_run_result(code: int, reasons: list[str], parsing: WaitResult) -> None:
+    """
+    Log the final line of the run: OK / PARTIAL / FAILED with the reasons
+    Логирует итоговую строку запуска: OK / PARTIAL / FAILED с причинами
+
+    Args:
+        code: Exit code from `evaluate_run`
+        reasons: Reasons from `evaluate_run`
+        parsing: Result of waiting for the parsing tasks
+    """
+    if code == EXIT_OK:
+        logger.info('Run result: OK (exit code %s), %s book(s) parsed and saved', code, parsing.succeeded)
+    elif code == EXIT_PARTIAL:
+        logger.warning('Run result: PARTIAL (exit code %s): %s', code, '; '.join(reasons))
+    else:
+        logger.error('Run result: FAILED (exit code %s): %s', code, '; '.join(reasons))
+
+
+def check_wait_settings() -> None:
+    """
+    Warn when TASK_WAIT_TIMEOUT is shorter than the longest possible time of one parse_book task
+    Предупреждает, если TASK_WAIT_TIMEOUT короче самого долгого возможного времени одной задачи parse_book
+    """
+    worst_case = scraper_settings.task_worst_case
+    if scraper_settings.task_wait_timeout < worst_case:
+        logger.warning(
+            'TASK_WAIT_TIMEOUT (%g s) is shorter than the longest possible task time %g s = (MAX_RETRIES %s + 1) x '
+            'TASK_TIMEOUT %g s + %s x %g s retry pause: a hung task may be reported as not finished',
+            scraper_settings.task_wait_timeout, worst_case, scraper_settings.max_retries,
+            scraper_settings.task_timeout, scraper_settings.max_retries, TASK_RETRY_DELAY)
+
+
+def main() -> int:
+    """
+    Main execution flow
+
+    Returns:
+        int: Exit code: EXIT_OK (0), EXIT_FAILED (1) or EXIT_PARTIAL (2), see `evaluate_run`
+    """
     args = parse_args()
     configure_logging(args.loglevel, args.logfile)
+    check_wait_settings()
 
     # Extract all book URLs (uses async internally)
     logger.info('Extracting book URLs...')
@@ -131,85 +333,55 @@ def main():
         listings = book_urls_parser()
     except (asyncio.TimeoutError, asyncio.CancelledError) as err:
         logger.error('Failed to extract URLs: %s', err)
-        return
+        return EXIT_FAILED
     except Exception as err:  # pylint: disable=broad-exception-caught
         logger.exception('Failed to extract URLs: %s', err)
-        return
+        return EXIT_FAILED
 
     book_urls, duplicates = unique_urls(listings)
     log_listings_summary(listings, len(book_urls), duplicates)
 
     if not book_urls:
         logger.error('No book URLs collected, nothing to parse. Exiting.')
-        return
+        return EXIT_FAILED
 
     # Send parsing tasks to Celery workers
     logger.info('Sending %s parsing tasks to Celery workers...', len(book_urls))
-    tasks = []
+    parse_tasks: list[tuple[str, AsyncResult]] = []
     for i, url in enumerate(book_urls, 1):
-        task = parse_book.delay(url)
-        tasks.append(task)
+        parse_tasks.append((url, parse_book.delay(url)))
         if i % 10 == 0:
             logger.info('Submitted %s/%s tasks', i, len(book_urls))
 
-    logger.info('All %s parsing tasks submitted to queue', len(tasks))
+    logger.info('All %s parsing tasks submitted to queue', len(parse_tasks))
 
-    # Wait for all parsing tasks to complete
-    logger.info('Waiting for all %s parsing tasks to complete...', len(book_urls))
+    # Wait for all parsing tasks, including queued ones and retries
+    logger.info('Waiting for all %s parsing tasks to complete...', len(parse_tasks))
+    parsing = wait_for_tasks(parse_tasks, scraper_settings.task_wait_timeout, scraper_settings.task_poll_interval,
+                             what='parsing tasks')
+    log_wait_result('Parsing', 'Book not parsed', parsing)
 
-    completed = 0
-    failed = 0
-
-    for i, task in enumerate(tasks, 1):
-        try:
-            task.get(timeout=30)
-            completed += 1
-
-            if i % 10 == 0 or i == len(tasks):
-                logger.info('Progress: %s/%s tasks processed (%s successful)', i, len(tasks), completed)
-
-        except Exception as exc:  # pylint: disable=broad-exception-caught
-            failed += 1
-            logger.error('Task %s failed: %s', i, str(exc)[:100])
-
-    logger.info('Parsing phase complete: %s successful, %s failed', completed, failed)
-
-    # Final flush - save any remaining books in cache
+    # Final flush - save the books left in the cache and wait for the database write
     logger.info('Flushing remaining books to database...')
-    try:
-        flush_task = collect_and_save.delay()
-        batch_task_ids = flush_task.get(timeout=60)
+    saved = flush_cache_to_db()
 
-        for task_id in batch_task_ids:
-            AsyncResult(task_id, app=app).get(timeout=60)
-
-        logger.info('Database write completed')
-    except Exception as exc:  # pylint: disable=broad-exception-caught
-        logger.exception('Database write failed or timed out: %s', exc)
+    code, reasons = evaluate_run(listings, parsing, saved)
+    log_run_result(code, reasons, parsing)
 
     logger.info('Monitoring tasks via Flower: http://localhost:5555')
 
-    print('Flushing remaining books to database...')
-    flush_task = collect_and_save.delay()
-
-    # Дождись завершения flush_task (не полагаясь на beat)
-    try:
-        flush_task.get(timeout=scraper_settings.services_stop_timeout)
-        print('Final flush completed')
-    except (TimeLimitExceeded, SoftTimeLimitExceeded) as e:
-        print(f'⚠️ Task timeout: {e}')
-
-    # Ждем завершения всех задач
-    if wait_for_queue_empty(timeout=scraper_settings.services_stop_timeout,
-                            check_interval=scraper_settings.task_check_timeout):
-        if Path('/.dockerenv').exists():
-            print('\n' + '=' * 70)
+    if Path('/.dockerenv').exists():
+        print('\n' + '=' * 70)
+        if code == EXIT_OK:
             print('✅ SCRAPING DEMONSTRATION COMPLETE')
-            print('=' * 70)
-            print('\nTo stop all services, run from your host:')
-            print('  docker-compose down')
-        logger.info('All tasks completed.')
+        else:
+            print(f'⚠️ SCRAPING FINISHED WITH PROBLEMS (exit code {code}), see the log above')
+        print('=' * 70)
+        print('\nTo stop all services, run from your host:')
+        print('  docker-compose down')
+    logger.info('Scraper finished.')
+    return code
 
 
 if __name__ == '__main__':
-    main()
+    sys.exit(main())

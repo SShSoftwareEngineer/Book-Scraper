@@ -34,19 +34,26 @@ app.conf.update(
     task_acks_late=True,  # Acknowledge task after completion
     task_reject_on_worker_lost=True,  # Requeue if worker dies
 
-    # Task timeout settings
-    task_time_limit=600,  # Kill task if it takes >10 minutes
-    task_soft_time_limit=550,  # Warn task at 9:10 minutes
-
     # Worker pool - use 'threads' for Windows + async compatibility
+    # Celery time limits and worker_max_tasks_per_child do not work with the threads pool, so the time of one task
+    # is limited inside parse_book (TASK_TIMEOUT)
+    # Лимиты времени Celery и worker_max_tasks_per_child не работают с пулом потоков, поэтому время одной задачи
+    # ограничено внутри parse_book (TASK_TIMEOUT)
     worker_pool='threads' if platform.system() in ['Windows', 'win32'] else 'prefork',
-    worker_max_tasks_per_child=100,
 
-    # Periodic tasks schedule
+    # Periodic tasks schedule: a safety net that saves the books left in the cache (e.g. after a crashed scraper);
+    # the scraper itself saves everything at the end of its run.
+    # A tick that has not started within the interval is dropped (expires), so ticks do not pile up in the queue
+    # behind the parsing tasks.
+    # Периодические задачи: страховка, сохраняет книги, оставшиеся в кэше (например, после упавшего скрейпера);
+    # сам скрейпер сохраняет всё в конце работы.
+    # Тик, не начавший выполнение за интервал, отбрасывается (expires), поэтому тики не копятся в очереди за
+    # задачами парсинга.
     beat_schedule={
         'collect-and-save-books': {
             'task': 'book_scraper.tasks.collect_and_save',
             'schedule': scraper_settings.collect_interval,
+            'options': {'expires': scraper_settings.collect_interval},
         },
     },
 )
