@@ -44,7 +44,7 @@ Professional-grade data extraction system demonstrating ETL principles, async pr
 
 - **Async Scraping** — Playwright + asyncio for parallel URL extraction
 - **Distributed Tasks** — Celery workers process parsing jobs in parallel
-- **Fault Tolerance** — Automatic retry logic, soft/hard time limits
+- **Fault Tolerance** — Automatic retry logic, per-attempt task timeout
 - **Real-time Monitoring** — Flower UI for task tracking and worker status
 - **Production-Ready** — Docker multi-stage builds, health checks, logging
 - **Windows Compatible** — ProactorEventLoopPolicy for async subprocess handling
@@ -174,8 +174,17 @@ Stage 3: Heavy
 
 ### Fault Tolerance
 - `task_acks_late=True` — requeue tasks if worker dies
-- `task_time_limit=600s` — kill hung tasks after 10 minutes
-- `worker_max_tasks_per_child=100` — restart worker to clean memory
+- `TASK_TIMEOUT` (default 30 s) — time limit of one book parsing attempt. It is applied inside `tasks.parse_book`
+  with `asyncio.wait_for`: a hung attempt (no answer from the site, a stuck page script) is cancelled, the thread is
+  freed and the task is retried as a temporary error. It must be longer than the first attempt of a worker thread,
+  which also starts Chromium (about 2-3 s).
+- Celery's own `task_time_limit` / `--time-limit` and `worker_max_tasks_per_child` are **not used**: they do not work
+  with the threads pool (Celery passes the limits to the pool, and the thread pool ignores them because a thread
+  cannot be stopped from outside). That is why the limit lives in the task code. A synchronous blocking call in the
+  task would not be interrupted by `wait_for`; the scraper code has none.
+- `TASK_WAIT_TIMEOUT` (default 180 s) — how long the scraper waits when no task finishes. Keep it above the longest
+  possible task time `(MAX_RETRIES + 1) × TASK_TIMEOUT + MAX_RETRIES × 5 s` (135 s with the defaults); the scraper
+  warns at start if it is not.
 
 ### Error Handling and Retries
 A failed page load is either **permanent** (repeating cannot help) or **temporary** (it may pass on its own).
@@ -193,6 +202,7 @@ failure does not lose a book.
 | HTTP 5xx, 408, 429 | temporary | yes |
 | Any other HTTP status (1xx, 3xx without a redirect) | temporary | yes |
 | Playwright timeout, network error (`net::ERR_*`), browser error | temporary | yes |
+| Attempt longer than `TASK_TIMEOUT` (`Timed out after N s: <url>`) | temporary | yes |
 | Redis write error or any other unexpected exception | temporary | yes |
 
 A book that still fails after the last retry (or fails permanently) is not saved; it is reported with its URL and
@@ -205,12 +215,12 @@ the reason in the final summary of the scraper run.
 | HTTP status → permanent / temporary | `parsers.check_response_status` (the status table above; `TEMPORARY_CLIENT_ERRORS` = 408, 429) |
 | Unexpected page data → permanent | `parsers.parse_book_page`: the `ValueError` from the normalization in `models.py` (price, rating, availability, `Book` validation) is re-raised as `PermanentScrapeError` |
 | Exception types | `exceptions.py`: `PermanentScrapeError`, `TemporaryScrapeError`; they are only markers and contain no logic. `TemporaryScrapeError` is not checked anywhere: retrying is the default for everything that is not permanent |
-| Book task: retry or fail | `tasks.parse_book` decorator: `autoretry_for=(Exception,)`, `dont_autoretry_for=(PermanentScrapeError,)`, `max_retries=MAX_RETRIES`, `default_retry_delay=5` |
+| Book task: retry or fail | `tasks.parse_book` decorator: `autoretry_for=(Exception,)`, `dont_autoretry_for=(PermanentScrapeError,)`, `max_retries=MAX_RETRIES`, `default_retry_delay=config.TASK_RETRY_DELAY` (5 s); the attempt time limit is `asyncio.wait_for(..., TASK_TIMEOUT)` in the body of `parse_book` |
 | Listing page: retry or stop | `parsers.load_listing_page`: `except PermanentScrapeError: raise` (no retries), any other error is retried `MAX_RETRIES` times with `RETRY_PAUSE` |
 | Failed tasks in the run summary | `cli.wait_for_tasks` and `cli.log_wait_result`: one WARNING with the URL and the reason per failed book |
 
 To change what counts as permanent, edit `check_response_status` (statuses) or `parse_book_page` (page data); to
-change how many times and how often a book is retried, change `MAX_RETRIES` and `default_retry_delay`.
+change how many times and how often a book is retried, change `MAX_RETRIES` and `config.TASK_RETRY_DELAY`.
 
 ## 📝 Project Structure
 

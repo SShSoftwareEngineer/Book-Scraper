@@ -72,8 +72,6 @@ def start_celery_worker(concurrency: int = 4) -> subprocess.Popen | None:
         f'--concurrency={concurrency}',
         '--pool=threads',  # Explicitly use threads for Windows compatibility
         '--logfile=logs/worker.log',
-        '--time-limit=300',  # Kill task if it takes >10 minutes
-        '--soft-time-limit=240',  # Warn task at 4:00 minutes
     ]
 
     try:

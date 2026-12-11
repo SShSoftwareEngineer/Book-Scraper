@@ -4,9 +4,9 @@ The module contains HTML parsing functions - both sync and async versions
 book_urls_parser() -> list[ListingResult]: function for extracting book URLs using Playwright, by categories or
    from a single listing (CRAWL_MODE); a failed page stops only its own listing, the collected URLs and the reason
    are returned.
-parse_book_page(page, url: str, worker_id: str) -> Book: function for parsing single book details using
-   Playwright, given a page object, book URL, and worker ID for logging purposes; raises PermanentScrapeError or
-   TemporaryScrapeError (book_scraper.exceptions) when the page cannot be parsed.
+parse_book_page(page, url: str) -> Book: function for parsing single book details using Playwright, given a page
+   object and book URL; raises PermanentScrapeError or TemporaryScrapeError (book_scraper.exceptions) when the page
+   cannot be parsed.
 """
 
 import asyncio
@@ -139,7 +139,7 @@ def build_book(raw: dict, url: str) -> Book:
     )
 
 
-async def parse_book_page(page, url: str, worker_id: str) -> Book:
+async def parse_book_page(page, url: str) -> Book:
     """
     Async parsing of single book details using Playwright (async version for Celery)
     Асинхронный разбор одной книги через Playwright (async-версия для Celery)
@@ -147,7 +147,6 @@ async def parse_book_page(page, url: str, worker_id: str) -> Book:
     Args:
         page: Playwright page object
         url: Book URL to parse
-        worker_id: Worker identifier for logging
 
     Returns:
         Book: Parsed book
@@ -162,7 +161,7 @@ async def parse_book_page(page, url: str, worker_id: str) -> Book:
         result = build_book(raw, url)
     except ValueError as err:
         raise PermanentScrapeError(f'Unexpected page data: {url}: {err}') from err
-    print(f'Worker {worker_id} parsed: {result.title}')
+    logger.debug('Parsed book: %s', result.title)
     return result
 
 

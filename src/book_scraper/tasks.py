@@ -14,8 +14,8 @@ from playwright.async_api import async_playwright  # pylint: disable=import-erro
 import psycopg2  # pylint: disable=import-error
 from psycopg2.extras import Json, execute_batch  # pylint: disable=import-error
 from book_scraper.celery_app import app, cache
-from book_scraper.config import scraper_settings, db_settings
-from book_scraper.exceptions import PermanentScrapeError
+from book_scraper.config import TASK_RETRY_DELAY, scraper_settings, db_settings
+from book_scraper.exceptions import PermanentScrapeError, TemporaryScrapeError
 from book_scraper.models import Book
 from book_scraper.parsers import parse_book_page
 
@@ -40,7 +40,7 @@ async def get_browser_context():
         browser = await playwright.chromium.launch(headless=True, args=['--disable-dev-shm-usage'])
 
         context = await browser.new_context()
-    except Exception:
+    except BaseException:  # also CancelledError: the attempt may be cancelled by the task time limit
         if browser is not None:
             await browser.close()
         if playwright is not None:
@@ -136,14 +136,13 @@ class DatabaseTask(Task):
         return self._db_cursor
 
 
-async def scrape_book_with_browser(url: str, worker_id: str) -> Book:
+async def scrape_book_with_browser(url: str) -> Book:
     """
     Parse single book using async Playwright; the page is always closed, errors are passed to the caller
     Разбирает одну книгу через async Playwright; страница закрывается всегда, ошибки передаются вызывающему
 
     Args:
         url: Book URL to parse
-        worker_id: Worker identifier for logging
 
     Returns:
         Book: Parsed book
@@ -156,7 +155,7 @@ async def scrape_book_with_browser(url: str, worker_id: str) -> Book:
     try:
         context = await get_browser_context()
         page = await context.new_page()
-        return await parse_book_page(page, url, worker_id)
+        return await parse_book_page(page, url)
     finally:
         if page:
             # A failed close (e.g. a crashed browser) must not hide the real error
@@ -166,13 +165,15 @@ async def scrape_book_with_browser(url: str, worker_id: str) -> Book:
 
 
 @app.task(bind=True, autoretry_for=(Exception,), dont_autoretry_for=(PermanentScrapeError,),
-          max_retries=scraper_settings.max_retries, default_retry_delay=5)
+          max_retries=scraper_settings.max_retries, default_retry_delay=TASK_RETRY_DELAY)
 def parse_book(self, url: str):
     """
-    Parse single book and store result in Redis cache. Any error is retried except PermanentScrapeError
+    Parse single book and store result in Redis cache. One attempt is limited by TASK_TIMEOUT (Celery time limits
+    do not work with the threads pool). Any error, including the timeout, is retried except PermanentScrapeError
     (page not found, unexpected data): such a task fails at once with the real reason.
-    Разбирает одну книгу и кладёт результат в кэш Redis. Любая ошибка повторяется, кроме PermanentScrapeError
-    (страницы нет, неожиданные данные): такая задача сразу падает с настоящей причиной.
+    Разбирает одну книгу и кладёт результат в кэш Redis. Одна попытка ограничена TASK_TIMEOUT (лимиты времени Celery
+    не работают с пулом потоков). Любая ошибка, включая таймаут, повторяется, кроме PermanentScrapeError (страницы
+    нет, неожиданные данные): такая задача сразу падает с настоящей причиной.
 
     Args:
         self: Celery task instance
@@ -180,19 +181,24 @@ def parse_book(self, url: str):
 
     Returns:
         str: Task ID (used as cache key)
-    """
-    worker_id = self.request.hostname.split('@')[0] if self.request.hostname else 'unknown'
 
+    Raises:
+        TemporaryScrapeError: If the attempt did not finish within TASK_TIMEOUT (the task is retried)
+    """
     # Get or create event loop for this thread
     loop = get_event_loop()
 
-    # Run async parser in thread's event loop
-    book = loop.run_until_complete(scrape_book_with_browser(url, worker_id))
+    # Run async parser in thread's event loop; wait_for cancels the attempt and frees the thread on timeout
+    try:
+        book = loop.run_until_complete(
+            asyncio.wait_for(scrape_book_with_browser(url), timeout=scraper_settings.task_timeout))
+    except TimeoutError as err:
+        raise TemporaryScrapeError(f'Timed out after {scraper_settings.task_timeout:g} s: {url}') from err
 
     # Store in Redis cache with task_id as key
     cache_key = f'book:{self.request.id}'
     cache.set(cache_key, book.model_dump_json(), ex=3600)
-    print(f'Worker {worker_id} Parsed and cached: {url}')
+    logger.debug('Parsed and cached: %s', url)
     return self.request.id
 
 
@@ -227,7 +233,7 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
             book = json.loads(book_json)
         except json.JSONDecodeError as json_err:
             error_count += 1
-            print(f'Scraper data error (Invalid JSON): {json_err}')
+            logger.warning('Invalid JSON in cache for task %s: %s', task_id, json_err)
             # Здесь мы просто пропускаем битую книгу, rollback делать не нужно
             continue
 
@@ -245,7 +251,7 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
         cache_keys_to_delete.append(cache_key)
 
     if not batch_buffer:
-        print(f'Saved 0 books to database ({error_count} errors)')
+        logger.info('Saved 0 books to database (%s errors)', error_count)
         return 0
 
     # 2. Выполняем операцию с базой данных
@@ -262,12 +268,12 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
     # Перехватываем специализированные ошибки PostgreSQL
     except psycopg2.DatabaseError as db_err:
         error_count += len(batch_buffer)
-        print(f'Database write error: {db_err}')
+        logger.exception('Database write error, %s books not saved: %s', len(batch_buffer), db_err)
         self.db_connection.rollback()
         return 0
 
     saved_count = len(batch_buffer)
-    print(f'Saved {saved_count} books to database ({error_count} errors)')
+    logger.info('Saved %s books to database (%s errors)', saved_count, error_count)
     return saved_count
 
 
@@ -293,7 +299,7 @@ def collect_and_save() -> list[str]:
     batch_size = scraper_settings.batch_size
     batches = [task_ids[i:i + batch_size] for i in range(0, len(task_ids), batch_size)]
 
-    print(f'Collecting {len(task_ids)} books in {len(batches)} batches')
+    logger.info('Collecting %s books in %s batches', len(task_ids), len(batches))
 
     # Send each batch to database writer
     batch_task_ids = []

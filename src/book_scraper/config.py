@@ -13,6 +13,10 @@ BASE_MODEL_CONFIG: SettingsConfigDict = {
     'env_file_encoding': 'utf-8',
     'extra': 'ignore'}
 
+# Pause between retries of a failed parse_book task, sec. (used by the task and by the wait time check)
+# Пауза между повторами упавшей задачи parse_book, с (используется задачей и проверкой времени ожидания)
+TASK_RETRY_DELAY = 5
+
 
 # pylint: disable=too-few-public-methods
 class ScraperSettings(BaseSettings):
@@ -28,11 +32,21 @@ class ScraperSettings(BaseSettings):
     collect_interval: float = Field(default=60.0, description='Interval between automatic database writes, sec.')
     max_retries: int = Field(default=3, description='Maximum task retries')
     worker_count: int = Field(default=3, description='Worker count')
+    task_timeout: float = Field(
+        default=30.0, gt=0, description='Time limit of one parse_book attempt, sec. (the attempt is retried)')
     task_wait_timeout: float = Field(
-        default=120.0, gt=0, description='Stop waiting for tasks when none of them has finished for this long, sec.')
+        default=180.0, gt=0, description='Stop waiting for tasks when none of them has finished for this long, sec.')
     task_poll_interval: float = Field(default=2.0, gt=0, description='Interval between task state checks, sec.')
 
     model_config = SettingsConfigDict(**BASE_MODEL_CONFIG)
+
+    @property
+    def task_worst_case(self) -> float:
+        """
+        Longest time one parse_book task can take when every attempt hangs until its time limit, sec.
+        Самое долгое время одной задачи parse_book, если каждая попытка зависает до своего лимита, с
+        """
+        return (self.max_retries + 1) * self.task_timeout + self.max_retries * TASK_RETRY_DELAY
 
     @field_validator('max_pages', mode='before')
     @classmethod

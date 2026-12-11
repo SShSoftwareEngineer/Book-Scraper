@@ -14,7 +14,7 @@ from typing import cast
 from celery import states
 from celery.result import AsyncResult
 
-from book_scraper.config import logging_settings, scraper_settings
+from book_scraper.config import TASK_RETRY_DELAY, logging_settings, scraper_settings
 from book_scraper.models import ListingResult
 from book_scraper.parsers import book_urls_parser
 from book_scraper.tasks import parse_book, collect_and_save
@@ -237,10 +237,25 @@ def flush_cache_to_db() -> None:
     log_wait_result('Database write', 'Database write failed', writes)
 
 
+def check_wait_settings() -> None:
+    """
+    Warn when TASK_WAIT_TIMEOUT is shorter than the longest possible time of one parse_book task
+    Предупреждает, если TASK_WAIT_TIMEOUT короче самого долгого возможного времени одной задачи parse_book
+    """
+    worst_case = scraper_settings.task_worst_case
+    if scraper_settings.task_wait_timeout < worst_case:
+        logger.warning(
+            'TASK_WAIT_TIMEOUT (%g s) is shorter than the longest possible task time %g s = (MAX_RETRIES %s + 1) x '
+            'TASK_TIMEOUT %g s + %s x %g s retry pause: a hung task may be reported as not finished',
+            scraper_settings.task_wait_timeout, worst_case, scraper_settings.max_retries,
+            scraper_settings.task_timeout, scraper_settings.max_retries, TASK_RETRY_DELAY)
+
+
 def main():
     """Main execution flow"""
     args = parse_args()
     configure_logging(args.loglevel, args.logfile)
+    check_wait_settings()
 
     # Extract all book URLs (uses async internally)
     logger.info('Extracting book URLs...')

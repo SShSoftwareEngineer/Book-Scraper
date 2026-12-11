@@ -34,13 +34,12 @@ app.conf.update(
     task_acks_late=True,  # Acknowledge task after completion
     task_reject_on_worker_lost=True,  # Requeue if worker dies
 
-    # Task timeout settings
-    task_time_limit=600,  # Kill task if it takes >10 minutes
-    task_soft_time_limit=550,  # Warn task at 9:10 minutes
-
     # Worker pool - use 'threads' for Windows + async compatibility
+    # Celery time limits and worker_max_tasks_per_child do not work with the threads pool, so the time of one task
+    # is limited inside parse_book (TASK_TIMEOUT)
+    # Лимиты времени Celery и worker_max_tasks_per_child не работают с пулом потоков, поэтому время одной задачи
+    # ограничено внутри parse_book (TASK_TIMEOUT)
     worker_pool='threads' if platform.system() in ['Windows', 'win32'] else 'prefork',
-    worker_max_tasks_per_child=100,
 
     # Periodic tasks schedule
     beat_schedule={
