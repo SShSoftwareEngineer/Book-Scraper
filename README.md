@@ -235,6 +235,21 @@ Details:
 - `TASK_WAIT_TIMEOUT` (default 180 s) — how long the scraper waits when no task finishes. Keep it above the longest
   possible task time `(MAX_RETRIES + 1) × TASK_TIMEOUT + MAX_RETRIES × 5 s` (135 s with the defaults); the scraper
   warns at start if it is not.
+- **Browser recovery.** Each worker thread keeps its own Chromium between tasks. Before every task
+  `tasks.get_browser_context` checks `browser.is_connected()`; if the browser died (killed, out of memory, crashed),
+  the thread closes the dead Playwright objects, logs `Browser of this thread was closed, starting a new one` (WARNING)
+  and launches a new Chromium. The task that met the dead browser fails with `TargetClosedError`, which is a temporary
+  error, so Celery retries it and the retry gets the new browser. Without this check every task of that thread would
+  fail until the worker is restarted. A pooled Chromium does not grow in memory: 100 books through one browser
+  changed its memory by about 3 MB (about 130 MB in total), so there is no periodic browser restart.
+
+Who restores what (the "process manager" of the assignment is spread over three levels):
+
+| What fails | Who restores it |
+|---|---|
+| One parsing attempt (page error, timeout) | Celery retry of the task (`parse_book`, `TASK_TIMEOUT`, `MAX_RETRIES`) |
+| Chromium (or the Playwright driver) of a worker thread | The thread starts a new browser on its next task (`tasks.get_browser_context`) |
+| The whole worker process | Docker (`restart` policy) and `task_acks_late` + `task_reject_on_worker_lost`: the task returns to the queue |
 
 ### Error Handling and Retries
 A failed page load is either **permanent** (repeating cannot help) or **temporary** (it may pass on its own).

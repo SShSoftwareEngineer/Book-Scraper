@@ -26,11 +26,58 @@ _thread_local = threading.local()
 logger = get_task_logger(__name__)
 
 
+async def close_browser(browser, playwright) -> None:
+    """
+    Close a browser and stop its Playwright driver; errors of an already dead browser are ignored
+    Закрывает браузер и останавливает драйвер Playwright; ошибки уже упавшего браузера игнорируются
+
+    Args:
+        browser: Playwright browser or None
+        playwright: Started Playwright driver or None
+    """
+    try:
+        if browser is not None:
+            with contextlib.suppress(Exception):
+                await browser.close()
+    finally:
+        # The driver is stopped even if the attempt is cancelled while the browser is closing
+        # Драйвер останавливается, даже если попытку отменили во время закрытия браузера
+        if playwright is not None:
+            with contextlib.suppress(Exception):
+                await playwright.stop()
+
+
+async def reset_thread_browser() -> None:
+    """
+    Forget the Playwright objects cached for this thread and close them
+    Забывает объекты Playwright, закэшированные для этого потока, и закрывает их
+    """
+    browser = getattr(_thread_local, 'browser', None)
+    playwright = getattr(_thread_local, 'playwright', None)
+    # Delete before any await: a cancellation during the close must not leave a dead cache behind
+    # Удаляем до любого await: отмена во время закрытия не должна оставить мёртвый кэш
+    for attr in ('context', 'browser', 'playwright'):
+        if hasattr(_thread_local, attr):
+            delattr(_thread_local, attr)
+    await close_browser(browser, playwright)
+
+
 async def get_browser_context():
-    """Get or create Playwright browser context for current Celery worker thread."""
+    """
+    Get or create Playwright browser context for current Celery worker thread; a closed browser is replaced
+    Возвращает или создаёт контекст браузера Playwright для текущего потока воркера; закрытый браузер заменяется
+    """
     context = getattr(_thread_local, 'context', None)
-    if context is not None:
+    browser = getattr(_thread_local, 'browser', None)
+    if context is not None and browser is not None and browser.is_connected():
         return context
+    if context is not None:
+        # Chromium of this thread died (killed, out of memory, crashed): without a reset every task of the
+        # thread would fail on new_page() until the worker is restarted
+        # Chromium этого потока упал (убит, нехватка памяти, сбой): без сброса каждая задача потока падала бы
+        # на new_page() до перезапуска воркера
+        logger.warning('Browser of this thread was closed, starting a new one')
+        await reset_thread_browser()
     playwright = None
     browser = None
 
@@ -41,13 +88,7 @@ async def get_browser_context():
 
         context = await browser.new_context()
     except BaseException:  # also CancelledError: the attempt may be cancelled by the task time limit
-        if browser is not None:
-            await browser.close()
-        if playwright is not None:
-            await playwright.stop()
-        for attr in ('playwright', 'browser', 'context'):
-            if hasattr(_thread_local, attr):
-                delattr(_thread_local, attr)
+        await close_browser(browser, playwright)
         raise
 
     _thread_local.playwright = playwright
