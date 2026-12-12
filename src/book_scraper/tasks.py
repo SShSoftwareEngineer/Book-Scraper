@@ -3,18 +3,18 @@ Celery tasks for book scraping using async Playwright
 Optimized for Windows + Redis + Celery
 """
 
-import json
 import asyncio
 import contextlib
 import threading
 from celery.utils.log import get_task_logger
 
-from celery import Task  # pylint: disable=import-error
 from playwright.async_api import async_playwright  # pylint: disable=import-error
 import psycopg2  # pylint: disable=import-error
 from psycopg2.extras import Json, execute_values  # pylint: disable=import-error
+from pydantic import ValidationError
 from book_scraper.celery_app import app, cache
-from book_scraper.config import TASK_RETRY_DELAY, scraper_settings, db_settings
+from book_scraper.config import TASK_RETRY_DELAY, scraper_settings
+from book_scraper.db import db_connection
 from book_scraper.exceptions import PermanentScrapeError, TemporaryScrapeError
 from book_scraper.models import Book
 from book_scraper.parsers import parse_book_page
@@ -110,73 +110,6 @@ def get_event_loop():
     return loop
 
 
-# pylint: disable=abstract-method
-class DatabaseTask(Task):
-    """ Base task with database connection """
-    _db_connection = None
-    _db_cursor = None
-
-    @property
-    def db_connection(self):
-        """ Create database connection """
-        if self._db_connection is None:
-            connection_string = (
-                f'dbname={db_settings.name} host={db_settings.host} '
-                f'port={db_settings.port} user={db_settings.user} password={db_settings.password}'
-            )
-            self._db_connection = psycopg2.connect(connection_string)
-        return self._db_connection
-
-    @property
-    def db_cursor(self):
-        """ Create database cursor and table if needed """
-        if self._db_cursor is None:
-            self._db_cursor = self.db_connection.cursor()
-            # Create table if not exists
-            self._db_cursor.execute("""
-                                    CREATE TABLE IF NOT EXISTS books
-                                    (
-                                        id
-                                        SERIAL
-                                        PRIMARY
-                                        KEY,
-                                        title
-                                        VARCHAR
-                                    (
-                                        255
-                                    ),
-                                        category VARCHAR
-                                    (
-                                        255
-                                    ),
-                                        price VARCHAR
-                                    (
-                                        255
-                                    ),
-                                        rating VARCHAR
-                                    (
-                                        255
-                                    ),
-                                        available VARCHAR
-                                    (
-                                        255
-                                    ),
-                                        image_url VARCHAR
-                                    (
-                                        255
-                                    ),
-                                        description TEXT,
-                                        product_info JSONB,
-                                        url VARCHAR
-                                    (
-                                        255
-                                    ) UNIQUE
-                                        )
-                                    """)
-            self.db_connection.commit()
-        return self._db_cursor
-
-
 async def scrape_book_with_browser(url: str) -> Book:
     """
     Parse single book using async Playwright; the page is always closed, errors are passed to the caller
@@ -243,13 +176,15 @@ def parse_book(self, url: str):
     return self.request.id
 
 
-@app.task(base=DatabaseTask, bind=True)
-def bulk_save_to_db(self, task_ids: list[str]) -> int:
+@app.task
+def bulk_save_to_db(task_ids: list[str]) -> int:
     """
-    Save batch of books from Redis cache to PostgreSQL
+    Save batch of books from Redis cache to PostgreSQL. A cache entry that is not a valid Book (broken JSON, an old
+    format) is skipped with a warning and stays in the cache until its TTL expires.
+    Сохраняет батч книг из кэша Redis в PostgreSQL. Запись кэша, не являющаяся корректной Book (битый JSON, старый
+    формат), пропускается с предупреждением и остаётся в кэше до истечения TTL.
 
     Args:
-        self: Celery task instance with database connection
         task_ids: List of task IDs (cache keys)
 
     Returns:
@@ -272,25 +207,33 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
         if not book_json:
             continue
 
-        # 1. Сначала безопасно парсим JSON
+        # Validate the entry as a Book first; a bad entry is skipped, no rollback is needed
+        # Сначала проверяем запись как Book; плохая запись пропускается, rollback не нужен
         try:
-            book = json.loads(book_json)
-        except json.JSONDecodeError as json_err:
+            book = Book.model_validate_json(book_json)
+        except ValidationError as book_err:
             error_count += 1
-            logger.warning('Invalid JSON in cache for task %s: %s', task_id, json_err)
-            # Здесь мы просто пропускаем битую книгу, rollback делать не нужно
+            logger.warning('Invalid book in cache for task %s: %s', task_id, book_err)
             continue
 
         batch_buffer.append((
-            book.get('title'),
-            book.get('category'),
-            book.get('price'),
-            book.get('rating'),
-            book.get('available'),
-            book.get('image_url'),
-            book.get('description'),
-            Json(book.get('product_info')),
-            book.get('url')
+            book.title,
+            book.category,
+            book.price,
+            book.currency,
+            book.rating,
+            book.available,
+            book.image_url,
+            book.description,
+            book.upc,
+            book.product_type,
+            book.price_excl_tax,
+            book.price_incl_tax,
+            book.tax,
+            book.reviews_count,
+            Json(book.extra_info),
+            book.url,
+            book.scraped_at,
         ))
         cache_keys_to_delete.append(cache_key)
 
@@ -298,28 +241,27 @@ def bulk_save_to_db(self, task_ids: list[str]) -> int:
         logger.info('Saved 0 new books to database (0 already in database, %s errors)', error_count)
         return 0
 
-    # 2. Выполняем операцию с базой данных
     # RETURNING gives the rows that were really inserted; the rest of the batch was already in the database
+    # db_connection commits on success, rolls back on an error and always closes the connection
     # RETURNING возвращает реально вставленные строки; остальные книги батча уже были в БД
+    # db_connection делает commit при успехе, rollback при ошибке и всегда закрывает соединение
     try:
-        inserted_rows = execute_values(self.db_cursor, """
-                                       INSERT INTO books (title, category, price, rating, available,
-                                                          image_url, description, product_info, url)
-                                       VALUES %s ON CONFLICT (url) DO NOTHING RETURNING id
-                                       """, batch_buffer, page_size=len(batch_buffer), fetch=True)
-
-        self.db_connection.commit()
-        if cache_keys_to_delete:
-            cache.delete(*cache_keys_to_delete)
-    # Перехватываем специализированные ошибки PostgreSQL
+        with db_connection() as connection, connection.cursor() as cursor:
+            inserted_rows = execute_values(cursor, """
+                                           INSERT INTO books (title, category, price, currency, rating, available,
+                                                              image_url, description, upc, product_type,
+                                                              price_excl_tax, price_incl_tax, tax, reviews_count,
+                                                              extra_info, url, scraped_at)
+                                           VALUES %s ON CONFLICT (url) DO NOTHING RETURNING id
+                                           """, batch_buffer, page_size=len(batch_buffer), fetch=True)
     except psycopg2.DatabaseError as db_err:
         logger.error('Database write error, %s books not saved (they stay in the cache): %s',
                      len(batch_buffer), db_err)
-        # A broken connection may fail to roll back too; the original error is the one to report
-        # Сломанное соединение может не выполнить и rollback; сообщать нужно исходную ошибку
-        with contextlib.suppress(psycopg2.Error):
-            self.db_connection.rollback()
         raise
+
+    # The cache is cleaned only after the commit
+    # Кэш очищается только после commit
+    cache.delete(*cache_keys_to_delete)
 
     saved_count = len(batch_buffer)
     inserted_count = len(inserted_rows)

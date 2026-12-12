@@ -60,15 +60,24 @@ PostgreSQL) с тремя рабочими способами запуска: л
   чистыми функциями нормализации и проверкой валюты - в 4.2; расширение `INSERT` в `bulk_save_to_db` и перевод старой
   таблицы `books` (типы `VARCHAR`) на новую схему миграцией - в 4.3.
 
-- [ ] 4.2 Модель `Book` и разбор Product Information (выделено из прежнего 4.2 по решению пользователя: данные и
+- [x] 4.2 Модель `Book` и разбор Product Information (выделено из прежнего 4.2 по решению пользователя: данные и
   инфраструктура БД - разные работы). Реализация решений 4.1 (3)-(5) на стороне Python: новые поля `Book`
   (`upc`, `product_type`, `price_excl_tax`, `price_incl_tax`, `tax`, `reviews_count`, `extra_info`, `scraped_at`),
   `product_info` убирается; `build_book` разбирает таблицу в эти поля (Availability - источник `available`), чистые
   функции нормализации, проверка единой валюты у всех сумм, неизвестные ключи - в `extra_info`, отсутствие
   ожидаемого ключа - `ValueError`; `parse_book` ставит `scraped_at` (UTC). БД, `INSERT` и схему здесь не трогаем
   (это 4.3): до 4.3 в старую таблицу пишутся только старые колонки.
+  **Результат:** `models.py` - `PRODUCT_INFO_KEYS`, `parse_count`, `ProductInfo`, `parse_product_info` (все 7 строк
+  таблицы в типизированные поля, неизвестные строки в `extra_info`, `ValueError` при отсутствии строки, неверном
+  формате или разных валютах у сумм) и новые поля `Book` (`product_info` убрано; `scraped_at` - `AwareDatetime`,
+  по умолчанию `datetime.now(UTC)`). `parsers.py` - `build_book` берёт `available` и остальные поля из таблицы и
+  сверяет валюту основной цены с валютой таблицы; из JS и `Selectors` убран селектор `available` (больше не нужен).
+  Отклонение от решения (5) из 4.1: `scraped_at` ставится при создании `Book` в `build_book` (через `default_factory`),
+  а не в `parse_book` - разница секунды, зато `build_book` остаётся чистой функцией и его не нужно вызывать с лишним
+  аргументом. Проверено: на 4 живых книгах все поля разобраны (`extra_info = {}`), 20 книг первой страницы прошли
+  через весь конвейер (см. 4.3); тесты `tests/test_models.py` (нормализация, таблица, валюты, JSON-цикл через кэш).
 
-- [ ] 4.3 Первая миграция Alembic; убрать создание таблицы из `DatabaseTask`; закрывать соединения. Из 3.6 (архив
+- [x] 4.3 Первая миграция Alembic; убрать создание таблицы из `DatabaseTask`; закрывать соединения. Из 3.6 (архив
   этапа 3): соединение `DatabaseTask` не пересоздаётся после рестарта БД (задача падает как `FAILURE`) - исправить
   вместе с закрытием соединений. Реализация схемы из 4.1: миграция `books`, расширение `INSERT` в `bulk_save_to_db`
   новыми колонками. Зависит от 4.2 (поля `Book`).
@@ -89,6 +98,24 @@ PostgreSQL) с тремя рабочими способами запуска: л
   времени `INSERT`; при росте нагрузки `db_connection()` - единственное место, где можно подставить пул.
   Последствия: переписать подмену `_db_cursor`/`_db_connection` в `tests/test_tasks.py` (полная переработка тестов -
   6.1); перед деплоем сбросить кэш Redis со старыми записями.
+  **Результат:** добавлены `alembic` (`poetry.lock` обновлён: SQLAlchemy 2.1, Mako), `alembic.ini` (только ASCII и
+  английские комментарии: на русской Windows Alembic читает его в cp1251 и падает на UTF-8; русская копия комментариев -
+  в docstring `migrations/env.py`, правило охраняет `tests/test_alembic_config.py`), `migrations/env.py`, `script.py.mako`,
+  ревизия `0001` (`migrations/versions/20261211_0001_create_books_table.py`: таблица `books` по схеме из 4.1, именованные
+  ограничения, индекс `ix_books_upc`, рабочий `downgrade`). Новый `db.py` - `db_connection()` (commit/rollback/
+  close, `connect_timeout` 10 с, параметры через kwargs, а не строкой). `tasks.py`: убраны `DatabaseTask` и
+  создание таблицы, `bulk_save_to_db` больше не `bind`-задача, `INSERT` с 17 колонками, `cache.delete` только после
+  commit. Дополнение к решениям: `bulk_save_to_db` проверяет запись кэша как `Book` (`Book.model_validate_json`), поэтому
+  запись в старом формате или с битым JSON пропускается с WARNING и не валит батч (без этого старые записи кэша
+  давали бы `NotNullViolation`). Pylint: `migrations/versions` исключены, `alembic.op`/`alembic.context` добавлены в
+  `ignored-modules`. Тесты: `tests/test_tasks.py` переписан под `db_connection` и `Book`, добавлены
+  `tests/test_db.py` и тест записи в старом формате; 29 тестов, pylint 10/10, mypy чисто, `poetry check --lock` ок.
+  Проверено на одноразовом Postgres 17 в контейнере: `upgrade head`, `downgrade base`, повторный `upgrade`, офлайн
+  `--sql`; сохранение двух батчей (дубль `url` пропущен через `ON CONFLICT`), нарушение `CHECK` откатывает батч и
+  оставляет кэш, после вызовов нет открытых соединений; полный прогон `book-scraper-local` с `MAX_PAGE_PER_CATEGORY=1`
+  записал 20 книг. Не проверено: Docker-режим и CI (миграции там запускает 4.4). Важно: пока нет 4.4,
+  `alembic upgrade head` нужно выполнять вручную перед первым запуском, иначе запись падает (`relation "books"
+  does not exist`).
 
 - [ ] 4.4 Запуск `alembic upgrade head` во всех режимах (локально, Docker, CI). Обсудить upsert вместо
   `ON CONFLICT DO NOTHING`.
