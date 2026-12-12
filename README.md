@@ -193,8 +193,8 @@ submit parse_book × N  ───────► parse_book (Playwright)  ──
 wait for all parsing tasks
 collect_and_save.delay() ─────► collect_and_save: scan book:*, split into BATCH_SIZE chunks
                                 bulk_save_to_db (per chunk) ◄── read ── book:<task id>
-                                INSERT ... ON CONFLICT (url) DO NOTHING ──────────────────────► books
-                                delete the saved keys (only after the commit) ─► book:<task id>
+                                INSERT ... ON CONFLICT (url) DO UPDATE (newest scrape wins) ───► books
+                                delete the saved and skipped keys (only after the commit) ─► book:<task id>
 wait for the writes, log the summary
 ```
 
@@ -216,10 +216,20 @@ Details:
   whatever the order of the batches and writing the same entry twice changes nothing. Several cache entries with the
   same `url` in one batch are reduced to the newest one and the rows are sent sorted by `url` (parallel batches then
   cannot deadlock on shared rows). The log line `Saved N new and M updated books to database (K already up to date,
-  D duplicates, E errors)` counts the books that were inserted (`N`) and updated (`M`), the ones the database already
-  had in the same or a newer state (`K`), the dropped duplicates in the batch (`D`) and the skipped invalid cache
-  entries (`E`). A Beat tick that has not started within `COLLECT_INTERVAL` is dropped (`expires`), so ticks do not
+  D duplicates, S skipped)` counts the books that were inserted (`N`) and updated (`M`), the ones the database already
+  had in the same or a newer state (`K`), the dropped duplicates in the batch (`D`) and the books that could not be
+  saved (`S`, see the next item). A Beat tick that has not started within `COLLECT_INTERVAL` is dropped (`expires`), so ticks do not
   pile up in the queue.
+- **A book that cannot be saved is skipped, not retried.** Two kinds of problems: a cache entry that is not a valid
+  `Book` (broken JSON, an entry of an older format, wrong values) and a book the database rejects (`CHECK`/`NOT NULL`
+  violation, or a value that does not fit the column type, e.g. a price of 10^8 or more). The first INSERT of the
+  batch is unchanged; if the database rejects a book, the batch is rolled back and the books are written one by one,
+  each in its own `SAVEPOINT`, so only the bad ones are lost. If the database rejects *every* book of a batch, the
+  cause is probably the code or the schema, not the books: nothing is removed from the cache and the task fails. Every
+  skipped entry is removed from the cache and reported: the worker log has a line per book, and the scraper logs a
+  summary by reason (`invalid_json`, `invalid_book`, `database_constraint`, `database_data`) and a `WARNING` with the
+  URL and the reason for each book. Such a run ends with exit code `2`. All the causes and what the application does in
+  each case are in the section "Database Write Errors".
 - **After a crashed scraper** the leftover books are saved by a Beat tick (Docker: worker and Beat run all the time)
   or, at the latest, by the final flush of the next run, which takes every `book:*` key.
 - **Local launcher** (`book-scraper-local`) stops Beat together with the other services; if the cache still holds
@@ -293,6 +303,39 @@ the reason in the final summary of the scraper run.
 To change what counts as permanent, edit `check_response_status` (statuses) or `parse_book_page` (page data); to
 change how many times and how often a book is retried, change `MAX_RETRIES` and `config.TASK_RETRY_DELAY`.
 
+### Database Write Errors
+A write can go wrong in two different ways, and the application treats them differently: a problem of **one book** (the
+other books of the batch are still saved) and a problem of **the whole batch** (nothing is saved and nothing is
+deleted from the cache). Neither is retried by Celery: a failed batch is saved later by the next final flush or Beat
+tick, as long as its cache keys live (1 hour).
+
+**A problem of one book: the book is skipped, the rest of the batch is saved**
+
+| Cause | Where it is caught | Kind in the report | What the application does |
+|-------|--------------------|--------------------|---------------------------|
+| The cache entry is not JSON | `tasks.read_cached_books` (before the database) | `invalid_json` | The entry is skipped and deleted from the cache; its URL is unknown, so the report names the task id |
+| The entry is JSON but not a valid `Book`: an older format (missing fields), a value outside the rules (e.g. rating 9) | `tasks.read_cached_books` | `invalid_book` | The entry is skipped and deleted; the report has the URL (if readable) and the fields at fault |
+| The database rejects a book: `CHECK` or `NOT NULL` violation (`psycopg2.IntegrityError`) | `tasks.write_batch` | `database_constraint` | The batch INSERT fails and is rolled back; the batch is rewritten book by book, each in its own `SAVEPOINT`; only the rejected book is skipped (the constraint name is in the reason) |
+| A value does not fit the column type, e.g. a price of 10^8 or more for `NUMERIC(10,2)` (`psycopg2.DataError`) | `tasks.write_batch` | `database_data` | The same: row-by-row rewrite, only that book is skipped |
+
+Every skipped book is deleted from the cache (it would fail again and again), logged by the worker (`ERROR` for a
+database rejection, `WARNING` for a bad cache entry) and returned in the `skipped` list of `bulk_save_to_db`. The
+scraper logs a summary by kind and one `WARNING` with the URL and the reason per book, and the run ends with exit
+code `2`.
+
+**A problem of the whole batch: the task fails, the books stay in the cache**
+
+| Cause | Typical error | What the application does |
+|-------|---------------|---------------------------|
+| PostgreSQL is not reachable (stopped, wrong host or port, network) | `OperationalError` (the connection attempt is limited to 10 s) | The batch is not written, the task fails (`FAILURE` in Flower), the books stay in the cache |
+| The schema does not match the code: no `books` table (migrations were not applied), a missing column | `ProgrammingError` (`UndefinedTable`, `UndefinedColumn`) | The same. Fix: `poetry run alembic upgrade head` |
+| The database rejects **every** book of the batch | `IntegrityError` / `DataError` for each book | Probably the code and the schema disagree (not the books), so nothing is deleted and the task fails with the first error. A batch of one book that is really bad also ends here and fails until its key expires |
+| Deadlock between parallel batches | `DeadlockDetected` | Should not happen: the rows are sent sorted by `url`, so batches take the row locks in the same order. If it does, the batch fails like the others and is saved by the next flush |
+| Any other database error | any `psycopg2.DatabaseError` | The same: rolled back, logged (`Database write error, N books not saved`), re-raised |
+
+The scraper sees the failed write task and ends with exit code `1`. The books are saved by the next run's final flush
+or by a Beat tick once the cause is fixed; after 1 hour the keys expire and the books have to be scraped again.
+
 ### Exit Codes
 The scraper (`book-scraper`, `python -m book_scraper`) ends with a code that tells how the run went; the last log line
 says the same in words (`Run result: OK / PARTIAL / FAILED` with the reasons).
@@ -301,13 +344,13 @@ says the same in words (`Run result: OK / PARTIAL / FAILED` with the reasons).
 |------|---------|------|
 | `0` | OK | Every book was parsed and saved |
 | `1` | Failed | No book URL could be collected; or the database write failed or did not finish (the books stay in the cache); or no book was parsed |
-| `2` | Partial | The parsed books are saved, but some books were not parsed (404, timeout after the retries, not finished in time) or some listings / categories were read incompletely |
+| `2` | Partial | The parsed books are saved, but some books were not parsed (404, timeout after the retries, not finished in time), some books were skipped while saving (a bad cache entry or a book the database rejected) or some listings / categories were read incompletely |
 
 A fatal problem (`1`) wins over a partial one (`2`). The decision logic is `cli.evaluate_run`. When the scraper runs
 in Docker, the completion banner is printed only for code `0`; otherwise a line about the problems is printed instead.
 The local launcher shows the code in its final banner; passing it on as the launcher's own exit code is planned
 (ROADMAP 5.1). A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
-reason) instead of returning 0, so the scraper can see it.
+reason) instead of returning a result, so the scraper can see it (see "Database Write Errors").
 
 ## 📝 Project Structure
 

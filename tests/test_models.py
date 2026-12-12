@@ -7,8 +7,11 @@ from decimal import Decimal
 
 import pytest
 
+from pydantic import ValidationError
+
 from book_scraper import models
-from book_scraper.models import PRODUCT_INFO_KEYS, Book, parse_count, parse_product_info
+from book_scraper.models import (KIND_INVALID_BOOK, KIND_INVALID_JSON, PRODUCT_INFO_KEYS, Book, explain_invalid_book,
+                                 parse_count, parse_product_info)
 from book_scraper.parsers import build_book
 
 INFO = {
@@ -115,3 +118,39 @@ def test_book_survives_a_round_trip_through_the_cache_json():
     book = build_book(make_raw(), 'https://example.test/book')
 
     assert Book.model_validate_json(book.model_dump_json()) == book
+
+
+def test_explain_invalid_book_tells_broken_json():
+    """ Test that text that is not JSON gets its own kind. """
+    with pytest.raises(ValidationError) as caught:
+        Book.model_validate_json('{not-json')
+
+    kind, reason = explain_invalid_book(caught.value)
+
+    assert kind == KIND_INVALID_JSON
+    assert 'JSON' in reason
+
+
+def test_explain_invalid_book_lists_missing_fields_of_an_old_format():
+    """ Test that JSON without the new fields is reported with the names of the missing fields. """
+    with pytest.raises(ValidationError) as caught:
+        Book.model_validate_json('{"title": "Old", "url": "https://example.test/old"}')
+
+    kind, reason = explain_invalid_book(caught.value)
+
+    assert kind == KIND_INVALID_BOOK
+    assert reason.startswith('missing fields: ') and 'upc' in reason and 'price' in reason
+
+
+def test_explain_invalid_book_names_the_field_with_a_wrong_value():
+    """ Test that a value that breaks a rule of the model is reported with the field name. """
+    book = build_book(make_raw(), 'https://example.test/book').model_dump(mode='json')
+    book['rating'] = 9
+
+    with pytest.raises(ValidationError) as caught:
+        Book.model_validate(book)
+
+    kind, reason = explain_invalid_book(caught.value)
+
+    assert kind == KIND_INVALID_BOOK
+    assert reason.startswith('rating: ')

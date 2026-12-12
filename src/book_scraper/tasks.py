@@ -5,7 +5,10 @@ Optimized for Windows + Redis + Celery
 
 import asyncio
 import contextlib
+import json
+import logging
 import threading
+from dataclasses import dataclass, field
 from celery.utils.log import get_task_logger
 
 from playwright.async_api import async_playwright  # pylint: disable=import-error
@@ -16,7 +19,8 @@ from book_scraper.celery_app import app, cache
 from book_scraper.config import TASK_RETRY_DELAY, scraper_settings
 from book_scraper.db import db_connection
 from book_scraper.exceptions import PermanentScrapeError, TemporaryScrapeError
-from book_scraper.models import Book
+from book_scraper.models import (KIND_DATABASE_CONSTRAINT, KIND_DATABASE_DATA, Book, SkippedBook,
+                                 explain_invalid_book)
 from book_scraper.parsers import parse_book_page
 
 # Thread-local storage for Playwright instances (one per thread)
@@ -236,22 +240,50 @@ def newest_book_per_url(books: list[Book]) -> list[Book]:
     return sorted(newest.values(), key=lambda item: item.url)
 
 
-def read_cached_books(task_ids: list[str]) -> tuple[list[Book], list[str], int]:
+@dataclass
+class CachedBooks:
     """
-    Read the books of the given tasks from the Redis cache; an entry that is not a valid Book is skipped with a
-    warning (it stays in the cache until its TTL expires)
-    Читает книги указанных задач из кэша Redis; запись, не являющаяся корректной Book, пропускается с предупреждением
-    (она остаётся в кэше до истечения TTL)
+    Books read from the Redis cache for one batch
+    Книги, прочитанные из кэша Redis для одного батча
+
+    Attributes:
+        books: Valid books.
+        keys: Cache keys of the valid books.
+        skipped: Cache entries that are not valid books, with the reasons.
+        skipped_keys: Cache keys of the skipped entries.
+    """
+    books: list[Book] = field(default_factory=list)
+    keys: list[str] = field(default_factory=list)
+    skipped: list[SkippedBook] = field(default_factory=list)
+    skipped_keys: list[str] = field(default_factory=list)
+
+
+def entry_url(book_json: str | bytes) -> str | None:
+    """
+    Best-effort URL of a cache entry that is not a valid Book (None if it cannot be read)
+    URL записи кэша, не являющейся корректной Book, по возможности (None, если прочитать нельзя)
+    """
+    try:
+        url = json.loads(book_json).get('url')
+    except (ValueError, AttributeError):
+        return None
+    return url if isinstance(url, str) else None
+
+
+def read_cached_books(task_ids: list[str]) -> CachedBooks:
+    """
+    Read the books of the given tasks from the Redis cache; an entry that is not a valid Book is recorded with the
+    reason (broken JSON, an old format, wrong values) and its key is kept to be removed after the write
+    Читает книги указанных задач из кэша Redis; запись, не являющаяся корректной Book, фиксируется с причиной (битый
+    JSON, старый формат, неверные значения), а её ключ запоминается, чтобы удалить после записи
 
     Args:
         task_ids: List of task IDs (cache keys)
 
     Returns:
-        tuple[list[Book], list[str], int]: Valid books, their cache keys and the number of skipped entries
+        CachedBooks: Valid books and skipped entries
     """
-    books: list[Book] = []
-    cache_keys: list[str] = []
-    error_count = 0
+    cached = CachedBooks()
 
     for task_id in task_ids:
         cache_key = f'book:{task_id}'
@@ -263,14 +295,25 @@ def read_cached_books(task_ids: list[str]) -> tuple[list[Book], list[str], int]:
         # Validate the entry as a Book first; a bad entry is skipped, no rollback is needed
         # Сначала проверяем запись как Book; плохая запись пропускается, rollback не нужен
         try:
-            books.append(Book.model_validate_json(book_json))
+            cached.books.append(Book.model_validate_json(book_json))
         except ValidationError as book_err:
-            error_count += 1
-            logger.warning('Invalid book in cache for task %s: %s', task_id, book_err)
+            kind, reason = explain_invalid_book(book_err)
+            cached.skipped.append(SkippedBook(task_id=task_id, url=entry_url(book_json), kind=kind, reason=reason))
+            cached.skipped_keys.append(cache_key)
             continue
-        cache_keys.append(cache_key)
+        cached.keys.append(cache_key)
 
-    return books, cache_keys, error_count
+    return cached
+
+
+def describe_db_error(error: psycopg2.Error) -> str:
+    """
+    One-line description of a database error: the error class and the first line of the server message
+    Описание ошибки БД одной строкой: класс ошибки и первая строка сообщения сервера
+    """
+    lines = (error.pgerror or str(error)).strip().splitlines()
+    message = lines[0].removeprefix('ERROR:').strip() if lines else ''
+    return f'{type(error).__name__}: {message}'
 
 
 def upsert_books(batch: list[Book]) -> tuple[int, int]:
@@ -302,49 +345,138 @@ def upsert_books(batch: list[Book]) -> tuple[int, int]:
     return len(written_rows) - updated_count, updated_count
 
 
-@app.task
-def bulk_save_to_db(task_ids: list[str]) -> int:
+def upsert_books_one_by_one(batch: list[Book]) -> tuple[int, int, list[SkippedBook]]:
     """
-    Save batch of books from Redis cache to PostgreSQL (upsert by url: a newer scrape updates a known book). An
-    invalid cache entry (broken JSON, an old format) is skipped with a warning; of several entries with the same url
-    the newest is written and all of them are removed from the cache after the commit.
-    Сохраняет батч книг из кэша Redis в PostgreSQL (upsert по url: более новый скрейп обновляет известную книгу).
-    Некорректная запись кэша (битый JSON, старый формат) пропускается с предупреждением; из нескольких записей с
-    одним url пишется самая новая, из кэша после commit удаляются все.
+    Write the books one by one in one transaction, every book in its own SAVEPOINT: a book the database rejects
+    (IntegrityError, DataError) is rolled back alone and reported, the other books are saved. If the database rejects
+    every book, the cause is probably not the books (e.g. the code and the schema do not match), so nothing is
+    written and the first error is raised.
+    Записывает книги по одной в одной транзакции, каждую в своём SAVEPOINT: книга, которую БД отвергла
+    (IntegrityError, DataError), откатывается отдельно и попадает в отчёт, остальные сохраняются. Если БД отвергла все
+    книги, причина, вероятно, не в книгах (например, код и схема не совпадают), поэтому ничего не пишется и
+    выбрасывается первая ошибка.
+
+    Args:
+        batch: One book per url (see newest_book_per_url)
+
+    Returns:
+        tuple[int, int, list[SkippedBook]]: Number of inserted and of updated books and the rejected books
+
+    Raises:
+        psycopg2.DatabaseError: If the write fails for a reason that is not a single book, or every book is rejected
+    """
+    written_rows: list[tuple] = []
+    rejected: list[SkippedBook] = []
+    first_error: psycopg2.Error | None = None
+    with db_connection() as connection, connection.cursor() as cursor:
+        cursor.execute('SELECT url FROM books WHERE url = ANY(%s)', ([book.url for book in batch],))
+        known_urls = {row[0] for row in cursor.fetchall()}
+        for book in batch:
+            cursor.execute('SAVEPOINT book_row')
+            try:
+                written_rows.extend(execute_values(cursor, UPSERT_BOOKS_SQL, [book_row(book)], page_size=1,
+                                                   fetch=True))
+            except (psycopg2.IntegrityError, psycopg2.DataError) as err:
+                cursor.execute('ROLLBACK TO SAVEPOINT book_row')
+                first_error = first_error or err
+                kind = KIND_DATABASE_CONSTRAINT if isinstance(err, psycopg2.IntegrityError) else KIND_DATABASE_DATA
+                rejected.append(SkippedBook(task_id=None, url=book.url, kind=kind, reason=describe_db_error(err)))
+            else:
+                cursor.execute('RELEASE SAVEPOINT book_row')
+        if first_error is not None and len(rejected) == len(batch):
+            raise first_error
+    updated_count = sum(1 for _, url in written_rows if url in known_urls)
+    return len(written_rows) - updated_count, updated_count, rejected
+
+
+def write_batch(batch: list[Book]) -> tuple[int, int, list[SkippedBook]]:
+    """
+    Write the batch with one INSERT; if the database rejects a single book (IntegrityError, DataError), roll the
+    batch back and write the books one by one so that only the bad ones are lost
+    Записывает батч одним INSERT; если БД отвергла отдельную книгу (IntegrityError, DataError), откатывает батч и
+    записывает книги по одной, чтобы пропали только плохие
+
+    Args:
+        batch: One book per url (see newest_book_per_url)
+
+    Returns:
+        tuple[int, int, list[SkippedBook]]: Number of inserted and of updated books and the rejected books
+
+    Raises:
+        psycopg2.DatabaseError: If the write fails for a reason that is not a single book, or every book is rejected
+    """
+    try:
+        new_count, updated_count = upsert_books(batch)
+    except (psycopg2.IntegrityError, psycopg2.DataError) as err:
+        logger.warning('The database rejected a book of a batch of %s (%s), writing the books one by one',
+                       len(batch), describe_db_error(err))
+        return upsert_books_one_by_one(batch)
+    return new_count, updated_count, []
+
+
+def log_skipped(skipped: SkippedBook) -> None:
+    """
+    Log one skipped book: ERROR if the database rejected it, WARNING for a bad cache entry
+    Логирует одну пропущенную книгу: ERROR, если её отвергла БД, WARNING для плохой записи кэша
+    """
+    level = logging.ERROR if skipped['kind'].startswith('database') else logging.WARNING
+    logger.log(level, 'Book skipped (%s): %s: %s', skipped['kind'], skipped['url'] or f"task {skipped['task_id']}",
+               skipped['reason'])
+
+
+@app.task
+def bulk_save_to_db(task_ids: list[str]) -> dict:
+    """
+    Save batch of books from Redis cache to PostgreSQL (upsert by url: a newer scrape updates a known book). Of
+    several cache entries with the same url the newest is written. A book that cannot be saved is skipped, not
+    retried: a bad cache entry (broken JSON, an old format) or a book the database rejects (IntegrityError,
+    DataError; the other books of the batch are still saved). All the entries, saved and skipped, are removed from
+    the cache after the commit. If the database rejects every book or fails for another reason, the task fails and
+    the books stay in the cache.
+    Сохраняет батч книг из кэша Redis в PostgreSQL (upsert по url: более новый скрейп обновляет известную книгу). Из
+    нескольких записей с одним url пишется самая новая. Книга, которую нельзя сохранить, пропускается без повторов:
+    плохая запись кэша (битый JSON, старый формат) или книга, отвергнутая БД (IntegrityError, DataError; остальные
+    книги батча сохраняются). Все записи, сохранённые и пропущенные, удаляются из кэша после commit. Если БД отвергла
+    все книги или упала по другой причине, задача падает, а книги остаются в кэше.
 
     Args:
         task_ids: List of task IDs (cache keys)
 
     Returns:
-        int: Number of different books (urls) processed in the batch
+        dict: {'books': number of different books (urls) saved or already up to date, 'skipped': list of SkippedBook}
 
     Raises:
         psycopg2.DatabaseError: If the database write fails; the batch is rolled back and its books stay in the cache
     """
     if not task_ids:
-        return 0
+        return {'books': 0, 'skipped': []}
 
-    books, cache_keys, error_count = read_cached_books(task_ids)
-    if not books:
-        logger.info('Saved 0 new and 0 updated books to database (0 already up to date, 0 duplicates, %s errors)',
-                    error_count)
-        return 0
-
-    batch = newest_book_per_url(books)
-    try:
-        new_count, updated_count = upsert_books(batch)
-    except psycopg2.DatabaseError as db_err:
-        logger.error('Database write error, %s books not saved (they stay in the cache): %s', len(batch), db_err)
-        raise
+    cached = read_cached_books(task_ids)
+    batch = newest_book_per_url(cached.books)
+    new_count = updated_count = 0
+    rejected: list[SkippedBook] = []
+    if batch:
+        try:
+            new_count, updated_count, rejected = write_batch(batch)
+        except psycopg2.DatabaseError as db_err:
+            logger.error('Database write error, %s books not saved (they stay in the cache): %s',
+                         len(batch), db_err)
+            raise
 
     # The cache is cleaned only after the commit
     # Кэш очищается только после commit
-    cache.delete(*cache_keys)
+    keys_to_delete = cached.keys + cached.skipped_keys
+    if keys_to_delete:
+        cache.delete(*keys_to_delete)
 
-    logger.info('Saved %s new and %s updated books to database (%s already up to date, %s duplicates, %s errors)',
-                new_count, updated_count, len(batch) - new_count - updated_count, len(books) - len(batch),
-                error_count)
-    return len(batch)
+    skipped = cached.skipped + rejected
+    for item in skipped:
+        log_skipped(item)
+    saved_count = len(batch) - len(rejected)
+    logger.info('Saved %s new and %s updated books to database (%s already up to date, %s duplicates, %s skipped)',
+                new_count, updated_count, saved_count - new_count - updated_count,
+                len(cached.books) - len(batch), len(skipped))
+    return {'books': saved_count, 'skipped': skipped}
 
 
 @app.task

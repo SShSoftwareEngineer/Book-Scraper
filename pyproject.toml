@@ -59,9 +59,9 @@ ignore-paths = [
     "^migrations\\\\versions\\\\.*$"
 ]
 
-# alembic.context and alembic.op get their members at run time, pylint cannot see them
+# alembic.context, alembic.op and psycopg2.errors get their members at run time, pylint cannot see them
 [tool.pylint.typecheck]
-ignored-modules = ["alembic.context", "alembic.op"]
+ignored-modules = ["alembic.context", "alembic.op", "psycopg2.errors"]
 
 # Отключает предупреждения для "to do", "fix me" и XXX (W0511 - маркеры задач в комментариях)
 [tool.pylint.messages_control]

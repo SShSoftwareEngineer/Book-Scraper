@@ -9,13 +9,15 @@ parse_count(text) -> int: a plain count such as the 'Number of reviews' value ('
 parse_product_info(info) -> ProductInfo: the whole "Product Information" table to typed fields; unknown rows go
    to extra_info.
 Book: a scraped book; Category: a category from the site sidebar; ListingResult: the outcome of crawling one listing.
+SkippedBook: a book that was not saved and why; explain_invalid_book(error) -> (kind, reason) for a bad cache entry.
 """
 
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import TypedDict
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError
 
 # Currency symbol -> ISO 4217 code (the site uses only pounds, new symbols must be added explicitly)
 # Символ валюты -> код ISO 4217 (сайт использует только фунты, новые символы нужно добавлять явно)
@@ -267,3 +269,50 @@ class Book(BaseModel):
     extra_info: dict[str, str]
     url: str
     scraped_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+# Kinds of the reasons why a book was skipped while saving (SkippedBook.kind)
+# Виды причин, по которым книга пропущена при сохранении (SkippedBook.kind)
+KIND_INVALID_JSON = 'invalid_json'  # the cache entry is not JSON / запись кэша не JSON
+KIND_INVALID_BOOK = 'invalid_book'  # JSON, but not a valid Book (old format, wrong values) / JSON, но не Book
+KIND_DATABASE_CONSTRAINT = 'database_constraint'  # rejected by CHECK / NOT NULL / отвергнута CHECK / NOT NULL
+KIND_DATABASE_DATA = 'database_data'  # a value does not fit the column type / значение не влезло в тип колонки
+
+
+class SkippedBook(TypedDict):
+    """
+    A book that was not saved and the reason (a plain dict, so that it survives the Celery JSON result)
+    Книга, которая не сохранена, и причина (обычный dict, чтобы пройти через JSON-результат Celery)
+
+    Keys:
+        task_id: Id of the parse task (the cache key) for a bad cache entry, None for a book the database rejected.
+        url: Book URL, None if it cannot be read (e.g. the entry is not JSON).
+        kind: One of the KIND_* values.
+        reason: Human-readable details.
+    """
+    task_id: str | None
+    url: str | None
+    kind: str
+    reason: str
+
+
+def explain_invalid_book(error: ValidationError) -> tuple[str, str]:
+    """
+    Tell why a cache entry is not a Book: broken JSON, missing fields (an old format) or wrong values
+    Определяет, почему запись кэша не является Book: битый JSON, нет полей (старый формат) или неверные значения
+
+    Args:
+        error: Error of Book.model_validate_json
+
+    Returns:
+        tuple[str, str]: KIND_INVALID_JSON or KIND_INVALID_BOOK and the details
+    """
+    problems = error.errors()
+    if any(problem['type'] == 'json_invalid' for problem in problems):
+        return KIND_INVALID_JSON, problems[0]['msg']
+    missing = [str(problem['loc'][-1]) for problem in problems if problem['type'] == 'missing']
+    details = [f"{'.'.join(str(part) for part in problem['loc'])}: {problem['msg']}"
+               for problem in problems if problem['type'] != 'missing']
+    if missing:
+        details.insert(0, f"missing fields: {', '.join(missing)}")
+    return KIND_INVALID_BOOK, '; '.join(details)
