@@ -5,13 +5,17 @@ Data model of a scraped book and pure normalization functions for its raw string
 parse_price(text) -> (Decimal, str): price text such as '£51.77' to amount and ISO currency code.
 parse_rating(text) -> int: star rating word ('One'..'Five') to 1..5.
 parse_available(text) -> int: availability text such as 'In stock (22 available)' to the number of copies.
+parse_count(text) -> int: a plain count such as the 'Number of reviews' value ('0') to an integer.
+parse_product_info(info) -> ProductInfo: the whole "Product Information" table to typed fields; unknown rows go
+   to extra_info.
 Book: a scraped book; Category: a category from the site sidebar; ListingResult: the outcome of crawling one listing.
 """
 
 import re
+from datetime import UTC, datetime
 from decimal import Decimal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 # Currency symbol -> ISO 4217 code (the site uses only pounds, new symbols must be added explicitly)
 # Символ валюты -> код ISO 4217 (сайт использует только фунты, новые символы нужно добавлять явно)
@@ -19,8 +23,14 @@ CURRENCY_BY_SYMBOL: dict[str, str] = {'£': 'GBP'}
 
 RATING_BY_WORD: dict[str, int] = {'One': 1, 'Two': 2, 'Three': 3, 'Four': 4, 'Five': 5}
 
+# Rows of the "Product Information" table the site always has (the header text is the key)
+# Строки таблицы "Product Information", которые на сайте есть всегда (ключ - текст заголовка)
+PRODUCT_INFO_KEYS: tuple[str, ...] = ('UPC', 'Product Type', 'Price (excl. tax)', 'Price (incl. tax)', 'Tax',
+                                      'Availability', 'Number of reviews')
+
 _PRICE_RE = re.compile(r'^(?P<symbol>\D+?)\s*(?P<amount>\d+(?:\.\d+)?)$')
 _AVAILABLE_RE = re.compile(r'\((?P<count>\d+)\s+available\)')
+_COUNT_RE = re.compile(r'^\d+$')
 
 
 def parse_price(text: str) -> tuple[Decimal, str]:
@@ -86,6 +96,93 @@ def parse_available(text: str) -> int:
     return int(match['count'])
 
 
+def parse_count(text: str) -> int:
+    """
+    Convert a plain count text to a number
+    Переводит текст с обычным числом в int
+
+    Args:
+        text: Raw count text, e.g. '0'
+
+    Returns:
+        int: The count
+
+    Raises:
+        ValueError: If the text is not a non-negative integer
+    """
+    stripped = text.strip()
+    if _COUNT_RE.match(stripped) is None:
+        raise ValueError(f'Unexpected count format: {text!r}')
+    return int(stripped)
+
+
+class ProductInfo(BaseModel):
+    """
+    "Product Information" table of a book page converted to typed fields
+    Таблица "Product Information" страницы книги, переведённая в типизированные поля
+
+    Attributes:
+        upc: Universal product code.
+        product_type: Product type, e.g. 'Books'.
+        price_excl_tax: Price without tax.
+        price_incl_tax: Price with tax.
+        tax: Tax amount.
+        currency: ISO 4217 currency code shared by all three amounts.
+        available: Number of available copies.
+        reviews_count: Number of reviews.
+        extra_info: Rows of the table this code does not know yet (header -> value), usually empty.
+    """
+    model_config = ConfigDict(frozen=True)
+
+    upc: str
+    product_type: str
+    price_excl_tax: Decimal
+    price_incl_tax: Decimal
+    tax: Decimal
+    currency: str
+    available: int
+    reviews_count: int
+    extra_info: dict[str, str]
+
+
+def parse_product_info(info: dict[str, str]) -> ProductInfo:
+    """
+    Convert the raw "Product Information" table to typed fields; rows not listed in PRODUCT_INFO_KEYS are kept
+    unchanged in extra_info so that new rows of the site are not lost
+    Переводит сырую таблицу "Product Information" в типизированные поля; строки вне PRODUCT_INFO_KEYS сохраняются
+    без изменений в extra_info, чтобы новые строки сайта не терялись
+
+    Args:
+        info: Raw table, header -> value
+
+    Returns:
+        ProductInfo: Typed table
+
+    Raises:
+        ValueError: If an expected row is missing, a value has an unexpected format or the amounts have
+            different currencies
+    """
+    missing = [key for key in PRODUCT_INFO_KEYS if key not in info]
+    if missing:
+        raise ValueError(f'Product Information has no rows: {", ".join(missing)}')
+    price_excl_tax, currency = parse_price(info['Price (excl. tax)'])
+    price_incl_tax, currency_incl = parse_price(info['Price (incl. tax)'])
+    tax, currency_tax = parse_price(info['Tax'])
+    if not currency == currency_incl == currency_tax:
+        raise ValueError(f'Different currencies in Product Information: {currency}, {currency_incl}, {currency_tax}')
+    return ProductInfo(
+        upc=info['UPC'].strip(),
+        product_type=info['Product Type'].strip(),
+        price_excl_tax=price_excl_tax,
+        price_incl_tax=price_incl_tax,
+        tax=tax,
+        currency=currency,
+        available=parse_available(info['Availability']),
+        reviews_count=parse_count(info['Number of reviews']),
+        extra_info={key: value for key, value in info.items() if key not in PRODUCT_INFO_KEYS},
+    )
+
+
 class Category(BaseModel):
     """
     Category found in the site sidebar
@@ -136,13 +233,20 @@ class Book(BaseModel):
         title: Book title.
         category: Category name.
         price: Price amount.
-        currency: ISO 4217 currency code.
+        currency: ISO 4217 currency code of all the amounts.
         rating: Rating from 1 to 5.
         available: Number of available copies.
         image_url: Absolute cover image URL.
         description: Book description, may be empty.
-        product_info: Raw "Product Information" table (header -> value).
+        upc: Universal product code.
+        product_type: Product type, e.g. 'Books'.
+        price_excl_tax: Price without tax from the "Product Information" table.
+        price_incl_tax: Price with tax from the "Product Information" table.
+        tax: Tax amount from the "Product Information" table.
+        reviews_count: Number of reviews.
+        extra_info: Rows of "Product Information" unknown to the code (header -> value), usually empty.
         url: Book page URL.
+        scraped_at: Moment the book was scraped (UTC), set when the Book is created.
     """
     model_config = ConfigDict(frozen=True)
 
@@ -154,5 +258,12 @@ class Book(BaseModel):
     available: int = Field(ge=0)
     image_url: str | None
     description: str
-    product_info: dict[str, str]
+    upc: str = Field(min_length=1)
+    product_type: str = Field(min_length=1)
+    price_excl_tax: Decimal = Field(ge=0)
+    price_incl_tax: Decimal = Field(ge=0)
+    tax: Decimal = Field(ge=0)
+    reviews_count: int = Field(ge=0)
+    extra_info: dict[str, str]
     url: str
+    scraped_at: AwareDatetime = Field(default_factory=lambda: datetime.now(UTC))
