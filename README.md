@@ -210,10 +210,16 @@ Details:
   portions during the parsing is not planned (item 3.8 in `docs/archive/stage-3-celery-reliability.md`).
 - **A cache key is deleted only after the database commit.** If the write fails, the books stay in the cache and are
   saved by the next final flush or Beat tick; after 1 hour the keys expire (the books can be scraped again).
-- **Repeated writes are harmless.** The final flush and a Beat tick may take the same keys; the second write inserts
-  nothing (`ON CONFLICT (url) DO NOTHING`). The log line `Saved N new books to database (M already in database, K
-  errors)` counts the rows that were really inserted (`N`) and the books that were already there (`M`). A Beat tick
-  that has not started within `COLLECT_INTERVAL` is dropped (`expires`), so ticks do not pile up in the queue.
+- **Repeated writes are harmless (upsert by `url`).** The final flush and a Beat tick may take the same keys, and a
+  later run may scrape a known book again. A new book is inserted; a known one is updated only if the incoming scrape
+  is newer (`ON CONFLICT (url) DO UPDATE ... WHERE EXCLUDED.scraped_at > books.scraped_at`), so the last scrape wins
+  whatever the order of the batches and writing the same entry twice changes nothing. Several cache entries with the
+  same `url` in one batch are reduced to the newest one and the rows are sent sorted by `url` (parallel batches then
+  cannot deadlock on shared rows). The log line `Saved N new and M updated books to database (K already up to date,
+  D duplicates, E errors)` counts the books that were inserted (`N`) and updated (`M`), the ones the database already
+  had in the same or a newer state (`K`), the dropped duplicates in the batch (`D`) and the skipped invalid cache
+  entries (`E`). A Beat tick that has not started within `COLLECT_INTERVAL` is dropped (`expires`), so ticks do not
+  pile up in the queue.
 - **After a crashed scraper** the leftover books are saved by a Beat tick (Docker: worker and Beat run all the time)
   or, at the latest, by the final flush of the next run, which takes every `book:*` key.
 - **Local launcher** (`book-scraper-local`) stops Beat together with the other services; if the cache still holds
