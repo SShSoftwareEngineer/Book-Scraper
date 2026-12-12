@@ -16,7 +16,7 @@ from urllib.parse import urljoin
 from playwright.async_api import Page, async_playwright  # pylint: disable=import-error
 from book_scraper.config import scraper_settings, selectors
 from book_scraper.exceptions import PermanentScrapeError, TemporaryScrapeError
-from book_scraper.models import Book, Category, ListingResult, parse_available, parse_price, parse_rating
+from book_scraper.models import Book, Category, ListingResult, parse_price, parse_product_info, parse_rating
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +45,6 @@ EXTRACT_BOOK_JS = """
         title: text(document.querySelector(sel.title)),
         price: text(document.querySelector(sel.price)),
         rating_class: ratingEl ? ratingEl.getAttribute('class') : null,
-        available: text(document.querySelector(sel.available)),
         image_src: imageEl ? imageEl.getAttribute('src') : null,
         description: text(document.querySelector(sel.description)),
         product_info: productInfo,
@@ -117,24 +116,34 @@ def build_book(raw: dict, url: str) -> Book:
         url: Book URL
 
     Returns:
-        Book: Book with normalized price, currency, rating and availability
+        Book: Book with normalized price, currency, rating, availability and Product Information fields
 
     Raises:
-        ValueError: If a raw value has an unexpected format (see book_scraper.models)
+        ValueError: If a raw value has an unexpected format or a Product Information row is missing
+            (see book_scraper.models)
     """
     rating_class = raw['rating_class']
     image_src = raw['image_src']
     price, currency = parse_price(raw['price'])
+    info = parse_product_info(raw['product_info'])
+    if info.currency != currency:
+        raise ValueError(f'Price currency {currency} differs from Product Information currency {info.currency}')
     return Book(
         title=raw['title'],
         category=raw['category'].strip(),
         price=price,
         currency=currency,
         rating=parse_rating(rating_class.split()[-1] if rating_class else ''),
-        available=parse_available(raw['available']),
+        available=info.available,
         image_url=urljoin(url, image_src) if image_src else None,
         description=raw['description'],
-        product_info=raw['product_info'],
+        upc=info.upc,
+        product_type=info.product_type,
+        price_excl_tax=info.price_excl_tax,
+        price_incl_tax=info.price_incl_tax,
+        tax=info.tax,
+        reviews_count=info.reviews_count,
+        extra_info=info.extra_info,
         url=url,
     )
 

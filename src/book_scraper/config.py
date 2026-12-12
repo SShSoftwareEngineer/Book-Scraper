@@ -135,7 +135,6 @@ class Selectors:
     title: str = 'h1'
     price: str = '.product_main .price_color'
     rating: str = '.product_main .star-rating'
-    available: str = '.product_main .availability'
     image_url: str = '.item.active img'
     description: str = '#product_description ~ p'
     info_rows: str = 'table.table-striped tr'

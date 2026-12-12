@@ -53,6 +53,32 @@ def check_redis() -> bool | None:
     return result
 
 
+def run_migrations() -> bool:
+    """
+    Bring the database schema up to date (alembic upgrade head); it also proves that PostgreSQL is reachable
+    Приводит схему БД к актуальной (alembic upgrade head); заодно подтверждает, что PostgreSQL доступен
+
+    Alembic compares only the revision stored in the database, so an up-to-date schema costs one quick query.
+    It reads alembic.ini from the current directory (the project root), like the other paths of this launcher.
+    Alembic сравнивает только ревизию, записанную в БД, поэтому актуальная схема стоит одного быстрого запроса.
+    Он читает alembic.ini из текущей папки (корень проекта), как и остальные пути этого launcher.
+
+    Returns:
+        bool: True if the schema is up to date, False if the migration failed
+    """
+    print('Applying database migrations...')
+    try:
+        result = subprocess.run([PYTHON_EXE_PATH, '-m', 'alembic', 'upgrade', 'head'], check=False)
+    except OSError as err:
+        print(f'Could not start alembic: {err}\n')
+        return False
+    if result.returncode != 0:
+        print('Database migration failed (see the error above)\n')
+        return False
+    print('Database schema is up to date\n')
+    return True
+
+
 def start_celery_worker(concurrency: int = 4) -> subprocess.Popen | None:
     """
     Start Celery worker with async support
@@ -281,7 +307,7 @@ def cleanup(_signum=None, _frame=None) -> None:
     sys.exit(0)
 
 
-# pylint: disable=too-many-statements
+# pylint: disable=too-many-statements,too-many-branches
 def main():
     """ Main execution flow """
 
@@ -303,7 +329,14 @@ def main():
             print('   Or check: docker ps\n')
             sys.exit(1)
 
-        # Step 2: Start Celery services
+        # Step 2: Bring the database schema up to date (also checks that PostgreSQL is reachable)
+        # Шаг 2: Привести схему БД к актуальной (заодно проверяет доступность PostgreSQL)
+        if not run_migrations():
+            print('   Check that PostgreSQL is running and the DB_* settings in .env are correct')
+            print('   Run the launcher from the project root (alembic.ini is read from the current directory)\n')
+            sys.exit(1)
+
+        # Step 3: Start Celery services
         worker_proc = start_celery_worker(concurrency=scraper_settings.worker_count)
         if not worker_proc:
             sys.exit(1)
@@ -321,10 +354,10 @@ def main():
         else:
             print('️  Flower disabled (optional)\n')
 
-        # Step 3: Print status
+        # Step 4: Print status
         print_status()
 
-        # Step 4: Run scraper
+        # Step 5: Run scraper
         exit_code = run_scraper()
 
         # Give Beat (the safety net) a chance to save the books left in the cache, e.g. after a crashed scraper
@@ -332,7 +365,7 @@ def main():
         if beat_proc:
             wait_for_cache_drain()
 
-        # Step 5: Stopping all services
+        # Step 6: Stopping all services
         print('\n' + '=' * 70)
         if exit_code == 0:
             print(f'✅ SCRAPER COMPLETED {exit_code=}')

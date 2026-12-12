@@ -15,6 +15,7 @@ dependencies = [
     "pydantic-settings (>=2.0.0,<3.0.0)",
     "redis (>=8.0.0,<9.0.0)",
     "flower (>=2.0.0,<3.0.0)",
+    "alembic (>=1.16.0,<2.0.0)",
 ]
 
 [project.scripts]
@@ -52,8 +53,15 @@ ignore-paths = [
     "^\\.venv/.*$",
     "^\\.venv\\\\.*$",
     "^Notes/.*$",
-    "^Notes\\\\.*$"
+    "^Notes\\\\.*$",
+    # Alembic revision files: names and module constants are fixed by Alembic, `op` is filled in at run time
+    "^migrations/versions/.*$",
+    "^migrations\\\\versions\\\\.*$"
 ]
+
+# alembic.context, alembic.op and psycopg2.errors get their members at run time, pylint cannot see them
+[tool.pylint.typecheck]
+ignored-modules = ["alembic.context", "alembic.op", "psycopg2.errors"]
 
 # Отключает предупреждения для "to do", "fix me" и XXX (W0511 - маркеры задач в комментариях)
 [tool.pylint.messages_control]

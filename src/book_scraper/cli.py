@@ -11,12 +11,13 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 from celery import states
 from celery.result import AsyncResult
 
 from book_scraper.config import TASK_RETRY_DELAY, logging_settings, scraper_settings
-from book_scraper.models import ListingResult
+from book_scraper.models import (KIND_DATABASE_CONSTRAINT, KIND_DATABASE_DATA, KIND_INVALID_BOOK, KIND_INVALID_JSON,
+                                 ListingResult, SkippedBook)
 from book_scraper.parsers import book_urls_parser
 from book_scraper.tasks import parse_book, collect_and_save
 from book_scraper.celery_app import app
@@ -28,6 +29,15 @@ logger = logging.getLogger(__name__)
 EXIT_OK = 0  # everything is parsed and saved / всё разобрано и сохранено
 EXIT_FAILED = 1  # fatal: no URLs, nothing parsed or the database write failed / фатально
 EXIT_PARTIAL = 2  # parsed books are saved, but some books or listings were skipped / частично
+
+# Wording of the kinds of reasons why a book was skipped while saving (see models.SkippedBook)
+# Формулировки видов причин, по которым книга пропущена при сохранении (см. models.SkippedBook)
+SKIPPED_KIND_LABELS = {
+    KIND_INVALID_JSON: 'invalid JSON in the cache',
+    KIND_INVALID_BOOK: 'not a valid book in the cache',
+    KIND_DATABASE_CONSTRAINT: 'rejected by a database constraint',
+    KIND_DATABASE_DATA: 'value does not fit the column type',
+}
 
 
 def parse_args() -> argparse.Namespace:
@@ -118,11 +128,13 @@ class WaitResult:
     Attributes:
         total: Number of tasks waited for
         succeeded: Number of tasks finished successfully
+        results: Return values of the tasks finished successfully
         failed: (label, error text) of every task that finished with an error
         unfinished: Labels of the tasks that did not finish before the idle timeout
     """
     total: int
     succeeded: int = 0
+    results: list[Any] = field(default_factory=list)
     failed: list[tuple[str, str]] = field(default_factory=list)
     unfinished: list[str] = field(default_factory=list)
 
@@ -178,6 +190,7 @@ def wait_for_tasks(
                 still_pending.append((label, result))
             elif state == states.SUCCESS:
                 outcome.succeeded += 1
+                outcome.results.append(result.result)
             else:
                 outcome.failed.append((label, short_error(result.result)))
         finished_now = len(pending) - len(still_pending)
@@ -223,13 +236,58 @@ def log_wait_result(stage: str, failure_label: str, outcome: WaitResult, show_un
                 stage, outcome.succeeded, len(outcome.failed), len(outcome.unfinished), outcome.total)
 
 
-def flush_cache_to_db() -> bool:
+@dataclass
+class SaveResult:
+    """
+    Outcome of the final flush of the cache to the database
+    Итог финального сохранения кэша в БД
+
+    Attributes:
+        ok: True if collecting and every database write batch finished successfully.
+        skipped: Books that were not saved, with the reasons (bad cache entries, books the database rejected).
+    """
+    ok: bool
+    skipped: list[SkippedBook] = field(default_factory=list)
+
+
+def summarize_skipped(skipped: list[SkippedBook]) -> str:
+    """
+    Count the skipped books by the kind of the reason, e.g. '2 invalid JSON in the cache, 1 rejected by a database
+    constraint'
+    Считает пропущенные книги по виду причины, например '2 invalid JSON in the cache, 1 rejected by a database
+    constraint'
+    """
+    counts: dict[str, int] = {}
+    for item in skipped:
+        counts[item['kind']] = counts.get(item['kind'], 0) + 1
+    return ', '.join(f'{count} {SKIPPED_KIND_LABELS.get(kind, kind)}' for kind, count in counts.items())
+
+
+def log_skipped_books(skipped: list[SkippedBook]) -> None:
+    """
+    Log the books that were not saved: one summary line by reason and a WARNING for every book with its URL and
+    reason (no limit: the URL of every lost book is what is needed to scrape it again)
+    Логирует несохранённые книги: одна сводка по причинам и WARNING на каждую книгу с URL и причиной (без лимита:
+    URL каждой потерянной книги нужен, чтобы скрейпнуть её заново)
+
+    Args:
+        skipped: Skipped books collected from all the write batches
+    """
+    if not skipped:
+        return
+    logger.warning('%s book(s) skipped while saving: %s', len(skipped), summarize_skipped(skipped))
+    for item in skipped:
+        logger.warning('Book not saved (%s): %s: %s', item['kind'],
+                       item['url'] or f"cache entry of task {item['task_id']}", item['reason'])
+
+
+def flush_cache_to_db() -> SaveResult:
     """
     Save the books left in the Redis cache to the database and wait for the write tasks to finish
     Сохраняет книги из кэша Redis в БД и дожидается завершения задач записи
 
     Returns:
-        bool: True if collecting and every database write batch finished successfully
+        SaveResult: Whether collecting and every write batch succeeded, and the books that were skipped
     """
     idle_timeout = scraper_settings.task_wait_timeout
     poll_interval = scraper_settings.task_poll_interval
@@ -238,17 +296,19 @@ def flush_cache_to_db() -> bool:
     flush = wait_for_tasks([('collect_and_save', flush_task)], idle_timeout, poll_interval, what='collect task')
     if flush.failed or flush.unfinished:
         log_wait_result('Collecting books', 'Collecting books failed', flush)
-        return False
+        return SaveResult(ok=False)
 
     batch_ids = cast(list[str], flush_task.result)
     batches: list[tuple[str, AsyncResult]] = [
         (f'batch {task_id}', AsyncResult(task_id, app=app)) for task_id in batch_ids]
     writes = wait_for_tasks(batches, idle_timeout, poll_interval, what='database write batches')
     log_wait_result('Database write', 'Database write failed', writes)
-    return not writes.failed and not writes.unfinished
+    skipped = [item for result in writes.results if isinstance(result, dict) for item in result.get('skipped', [])]
+    log_skipped_books(skipped)
+    return SaveResult(ok=not writes.failed and not writes.unfinished, skipped=skipped)
 
 
-def evaluate_run(listings: list[ListingResult], parsing: WaitResult, saved: bool) -> tuple[int, list[str]]:
+def evaluate_run(listings: list[ListingResult], parsing: WaitResult, saved: SaveResult) -> tuple[int, list[str]]:
     """
     Decide the exit code of the run from its results: fatal problems give EXIT_FAILED, skipped books or listings
     give EXIT_PARTIAL, otherwise EXIT_OK
@@ -265,8 +325,10 @@ def evaluate_run(listings: list[ListingResult], parsing: WaitResult, saved: bool
     """
     fatal: list[str] = []
     partial: list[str] = []
-    if not saved:
+    if not saved.ok:
         fatal.append('database write failed or did not finish')
+    if saved.skipped:
+        partial.append(f'{len(saved.skipped)} book(s) skipped while saving ({summarize_skipped(saved.skipped)})')
     not_parsed = len(parsing.failed) + len(parsing.unfinished)
     details = f'{len(parsing.failed)} failed, {len(parsing.unfinished)} not finished'
     if parsing.total and not parsing.succeeded:
