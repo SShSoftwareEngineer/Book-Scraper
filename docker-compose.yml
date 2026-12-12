@@ -75,6 +75,30 @@ services:
     networks:
       - book-scraper-network
 
+  # Database migrations (Alembic): a one-shot job, worker, beat and scraper start only after it has finished OK
+  # Миграции БД (Alembic): одноразовое задание, worker, beat и scraper стартуют только после его успешного завершения
+  migrate:
+    <<: *common-security
+    build:
+      context: .
+      target: runtime-base   # Хром НЕ нужен, образ тот же, что у beat
+    image: ${REGISTRY}/${IMAGE_NAME}:celery-beat
+    container_name: migrate-book-scraper
+    command: alembic upgrade head
+    env_file:
+      - .env
+    environment:
+      <<: *db-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - .:/app
+      - /app/.venv
+    networks:
+      - book-scraper-network
+    restart: "no"
+
   # Celery Worker
   celery_worker:
     <<: *common-security
@@ -96,6 +120,8 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - ./logs:/app/logs
       - .:/app
@@ -123,6 +149,8 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - ./logs:/app/logs
       - .:/app
@@ -186,6 +214,8 @@ services:
         condition: service_healthy
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     volumes:
       - ./logs:/app/logs
       - .:/app

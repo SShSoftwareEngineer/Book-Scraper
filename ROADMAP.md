@@ -117,7 +117,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   `alembic upgrade head` нужно выполнять вручную перед первым запуском, иначе запись падает (`relation "books"
   does not exist`).
 
-- [ ] 4.4 Запуск `alembic upgrade head` автоматически в локальном и Docker-режимах (CI - в 8.2, см. ниже). Upsert
+- [x] 4.4 Запуск `alembic upgrade head` автоматически в локальном и Docker-режимах (CI - в 8.2, см. ниже). Upsert
   выделен из этого пункта в 4.5 по решению пользователя (другая природа: смысл данных, а не инфраструктура).
   Решения пользователя: (1) Локально: в `launcher.py` функция `run_migrations()` перед запуском Celery-сервисов:
   `[PYTHON_EXE_PATH, '-m', 'alembic', 'upgrade', 'head']` (константа та же, что у `run_scraper`, её уберёт 5.1); при
@@ -133,6 +133,17 @@ PostgreSQL) с тремя рабочими способами запуска: л
   другими пунктами: из 5.2 убрано «шаг миграций» (сделан здесь), в 8.2 добавлена отсылка к 4.4. Справка: `alembic
   upgrade head` сравнивает только номер ревизии в таблице `alembic_version`, при актуальной схеме ничего не выполняет
   и безопасен при каждом старте; ручные правки схемы Alembic не замечает.
+  **Результат:** `launcher.py` - `run_migrations()` (шаг 2 в `main`, после проверки Redis; при сбое подсказка и
+  `sys.exit(1)`); `docker-compose.yml` - сервис `migrate` (`runtime-base`, общий образ с beat, `common-security`, те же
+  тома, что у остальных, пока их не уберёт 5.2) и `depends_on: migrate: service_completed_successfully` у
+  `celery_worker`, `celery_beat`, `scraper`. Тесты `tests/test_launcher.py` (успех, код возврата, ошибка запуска);
+  33 теста, mypy чисто, pylint 10/10 (для `main` добавлено `too-many-branches`, упростит 5.1). Проверено: недоступный
+  Postgres - сообщение, воркер не стартует; пустая БД - `book-scraper-local` сам создаёт таблицу и записывает
+  20 книг; в Docker `docker compose up migrate` на чистом томе (отдельный проект) применил `0001` и завершился с кодом
+  0, `compose config` показывает ожидание `migrate` у трёх сервисов. Не проверено: полный `docker compose up` целиком
+  (имя контейнера `redis-book-scraper` занято отдельным контейнером Redis на этой машине). Известное ограничение:
+  при сбое миграции процесс launcher всё равно завершается с кодом 0 (`cleanup` вызывает `sys.exit(0)`), это
+  исправляет 5.1.
 
 - [ ] 4.5 Upsert вместо `ON CONFLICT (url) DO NOTHING` (выделено из 4.4). Обсудить: `DO UPDATE` против `DO NOTHING`
   (при `DO NOTHING` побеждает первый скрейп и `scraped_at` - время первого; при `DO UPDATE` - последний), различение
