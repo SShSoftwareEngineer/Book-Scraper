@@ -349,7 +349,7 @@ says the same in words (`Run result: OK / PARTIAL / FAILED` with the reasons).
 A fatal problem (`1`) wins over a partial one (`2`). The decision logic is `cli.evaluate_run`. When the scraper runs
 in Docker, the completion banner is printed only for code `0`; otherwise a line about the problems is printed instead.
 The local launcher shows the code in its final banner; passing it on as the launcher's own exit code is planned
-(ROADMAP 5.1). A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
+(ROADMAP 5.2). A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
 reason) instead of returning a result, so the scraper can see it (see "Database Write Errors").
 
 ## 📝 Project Structure

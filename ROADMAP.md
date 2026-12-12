@@ -24,16 +24,110 @@ PostgreSQL) с тремя рабочими способами запуска: л
 
 ## Этап 5. Три режима запуска
 
-- [ ] 5.1 Локально: упростить launcher, убрать `docker compose stop` из `cleanup` (вызывается трижды), убрать
-  хардкод `Scripts/python.exe`, единая точка входа через `[project.scripts]`. Из 3.5 (архив этапа 3): в `launcher.py` добавлена
+**Решения пользователя (общие для этапа 5, обсуждены 2026-12-12):**
+- Два режима, у каждого свой набор ресурсов. Локальный: в Docker только Redis (под Windows нативного Redis нет), всё
+  остальное (PostgreSQL, worker, Beat, Flower, скрейпер) работает локально. Docker: весь стек в контейнерах.
+- Режимы изолированы по портам и логам: Redis 6379 / 6380, PostgreSQL 5432 / 5433, Flower 5555 / 5556, каталоги логов
+  `logs/local/` и `logs/docker/` (локальный / Docker). Подробности - в 5.1.
+- Запуск каждого режима - отдельная команда (launcher): `book-scraper-local` и `book-scraper-docker`. Оба launcher'а
+  поднимают и останавливают то, что нужно режиму, и возвращают наружу код результата.
+- Код launcher'ов - пакет `src/launcher/` (на одном уровне с `book_scraper`, зависимость только `launcher` ->
+  `book_scraper`): `local_run.py` (локальный), `docker_run.py` (Docker), `redis_tools.py` (проверка Redis,
+  `wait_for_cache_drain`), `compose.py` (вызовы `docker compose` и подсказки при конфликтах). Коды возврата выносятся в
+  `book_scraper/exit_codes.py` (`EXIT_OK`, `EXIT_FAILED`, `EXIT_PARTIAL` из `cli.py` и новый `EXIT_INTERRUPTED = 130`).
+  Консольные команды объявлены в `[project.scripts]` (`launcher.local_run:main`, `launcher.docker_run:main`); в
+  `pyproject.toml` пакет `launcher` добавляется в `packages`. Запуск возможен и файлом: `python -m launcher.local_run`.
+  Пакет создаётся в 5.2 (вместе с переносом `book_scraper/launcher.py`), `docker_run.py` добавляет 5.3.
+- README: схему разделения и таблицу портов пишет 5.1, цепочку шагов и «что запускать» локального режима - 5.2,
+  Docker-режима - 5.3; общую переработку README делает 9.1 (эмодзи в заголовках README остаются как оформление,
+  убираются только эмодзи и символы-модификаторы из кода программы).
+
+- [ ] 5.1 Раздельные ресурсы режимов (Redis, порты, логи).
+  Разбор: Redis сейчас один на оба режима: локальный launcher подключается к службе `redis` compose (хост-порт
+  `REDIS_PORT`), а worker Docker-стека (`restart: unless-stopped`) ходит в тот же контейнер, поэтому забирает задачи
+  локального запуска и пишет книги в PostgreSQL контейнера. Кроме того, Flower и логи (`./logs/worker.log`,
+  `beat.log`, `scraper.log`) у режимов общие.
+  Решения пользователя: (1) Вариант A, по аналогии с PostgreSQL (локальный 5432, Docker 5433): полностью разделить
+  ресурсы. Отклонены: B (один Redis, разные номера БД Redis: изоляция неполная, общий контейнер) и охранная проверка
+  «запущен ли Docker-стек» (пользователь отказался). (2) compose: новая служба `redis-local` (профиль `local`,
+  `container_name: redis-local-book-scraper`, хост-порт `${REDIS_PORT}`, healthcheck как у `redis`, без тома: данные
+  нужны только на время запуска, ключи кэша и результаты Celery живут 3600 с (`result_expires` уже 3600), сброс -
+  удалением контейнера). Служба `redis` Docker-стека публикуется на `${DOCKER_REDIS_PORT}`, Flower - на
+  `${DOCKER_FLOWER_PORT}`, PostgreSQL - на `${DOCKER_DB_PORT}`. (3) Переменные с умолчаниями в compose:
+  `DOCKER_REDIS_PORT=6380`, `DOCKER_FLOWER_PORT=5556`, `DOCKER_DB_PORT=5433`; класс `DockerSettings` в `config.py` (по
+  нему Docker launcher проверяет Redis с хоста, 5.3); ключи в `.env.example`. (4) Логи: Docker-сервисы монтируют
+  `./logs/docker:/app/logs`, локальный launcher пишет в `logs/local/` (это делает 5.2). (5) Проверить на живом Docker:
+  служба из профиля стартует по явному имени (`docker compose up -d --wait redis-local`). (6) README: схема
+  разделения и таблица портов (режим / Redis / PostgreSQL / Flower / логи).
+
+- [ ] 5.2 Локальный launcher (`src/launcher/local_run.py`, команда `book-scraper-local`).
+  Исходные задачи: упростить launcher, убрать `docker compose stop` из `cleanup` (вызывается трижды), убрать хардкод
+  `Scripts/python.exe`, единая точка входа через `[project.scripts]`. Из 3.5 (архив этапа 3): в `launcher.py` добавлена
   `wait_for_cache_drain` (ожидание перед остановкой сервисов, пока Beat сохранит остатки кэша); сохранить её при
   упрощении `launcher`. Из 3.6 (архив этапа 3): `launcher` только показывает код скрейпера в баннере; передать его наружу
   (`sys.exit(exit_code)`), переделав `cleanup` (вызывается трижды и всегда выходит с 0).
+  Разбор: `cleanup` заканчивается `sys.exit(0)` и вызывается из обработчика сигнала, из `try`, из `except` и из
+  `finally`, поэтому даже `sys.exit(1)` (Redis, БД или воркер недоступны) превращается в 0; `docker compose stop`
+  останавливает весь compose-проект, а не то, что запустил launcher, и падает с `FileNotFoundError`, если нет
+  `docker`; `PYTHON_EXE_PATH` содержит мёртвое условие `'Windows'`; три почти одинаковые функции запуска сервисов;
+  `print_status` берёт процессы по индексу; `Path('logs').mkdir` выполняется при импорте; в сообщениях смесь русского
+  и английского, остался символ-модификатор U+FE0F (остаток эмодзи).
+  Решения пользователя: (1) Цепочка шагов: проверка Docker и порта Flower -> ping Redis (отвечает - берём как есть,
+  не запускаем и в конце не останавливаем) -> иначе `docker compose up -d --wait redis-local` -> миграции
+  (`alembic upgrade head`, как сейчас) -> worker, Beat, Flower -> скрейпер -> `wait_for_cache_drain` -> остановка
+  локальных процессов -> `docker compose stop redis-local`, если запущен нами. Останавливается только то, что запущено
+  этим launcher'ом. (2) Остановка - контекстный менеджер (класс `LocalServices`: `__enter__` запускает, `__exit__`
+  один раз останавливает запущенное, в том числе при Ctrl+C и ошибке). `cleanup` с `sys.exit(0)` и `docker compose
+  stop` всех контейнеров удаляется; SIGTERM превращается в `KeyboardInterrupt`; повторный Ctrl+C во время остановки её
+  не прерывает. Отклонён вариант 1 (ручной `try/finally` с идемпотентной остановкой). (3) Код возврата: `main() -> int`
+  и `sys.exit(main())`: ошибка запуска (нет `docker`, Redis, миграции, сервис не поднялся, порт Flower занят) -
+  `EXIT_FAILED` (1), иначе код скрейпера (0/1/2), Ctrl+C - `EXIT_INTERRUPTED` (130, конвенция 128 + SIGINT:
+  «прервано пользователем», а не сбой). Константы - в `book_scraper/exit_codes.py`, `cli.py` импортирует их оттуда.
+  (4) Worker, Beat и Flower обязательны (сбой любого: остановка всего, код 1), единообразно с Docker. (5) Перед стартом
+  порт Flower проверяется сокетом, при занятости понятная причина (Docker-стек или остатки аварийного выхода); у Beat
+  и worker портов нет, их дубли не проверяются (безвредны: запись защищена `scraped_at`). (6) Конфликты контейнеров и
+  портов: понятная подсказка (имя занято - `docker rm ...`, порт занят, `docker` не найден). (7) Python:
+  `sys.executable`, константа `PYTHON_EXE_PATH` и условие `'Windows'` удаляются. Скрейпер - подпроцесс
+  `[sys.executable, '-m', 'book_scraper']`; аргументы командной строки launcher'а не пробрасываются (уровни логов
+  берутся из `.env`), флагов у launcher'а нет. Отклонён запуск `cli.main()` в том же процессе (Playwright и event loop
+  в процессе, управляющем остановкой). Celery и Flower - `sys.executable -m celery`. (8) Структура кода: одна
+  `start_service(...)` вместо трёх функций, процессы в словаре «имя -> Popen» (статус строится из него), каталог
+  `logs/local/` создаётся в `main()`. (9) Вывод - `print`, только английский, без эмодзи и символов-модификаторов, в
+  launcher и в баннере Docker в `cli.py` (простой текст). (10) Тесты: `tests/test_launcher.py` на заглушках
+  `Popen`/`subprocess`: код возврата наружу, остановка ровно один раз, ошибки запуска дают 1, Ctrl+C даёт 130,
+  проверка порта, подсказки; 6.2 это не покрывает. (11) README: цепочка шагов и «что запускать» (`poetry run
+  book-scraper-local` из `[project.scripts]` или `poetry run python -m launcher.local_run`, файл
+  `src/launcher/local_run.py`; заранее: Docker Desktop, локальный PostgreSQL 5432, `poetry install`, Chromium для
+  Playwright, заполненный `.env`). Обновить README (Exit Codes: фраза «передача кода запланирована»), CLAUDE.md
+  (launcher, Redis через compose вместо `docker run`).
 
-- [ ] 5.2 Docker: убрать `.:/app` из production-сервисов, привести в порядок `read_only`/права на логи, применить
-  `common-security` к scraper, healthcheck воркера, почистить устаревшие комментарии в compose.
+- [ ] 5.3 Docker launcher (`src/launcher/docker_run.py`, команда `book-scraper-docker`).
+  Разбор: `docker compose up --abort-on-container-exit --exit-code-from scraper` одним вызовом не подходит: одноразовая
+  служба `migrate` завершается сама, и остановка сработает слишком рано (проверить при реализации).
+  Решения пользователя: (1) Цепочка шагов: проверка Docker и портов (`DOCKER_REDIS_PORT`, `DOCKER_FLOWER_PORT`,
+  `DOCKER_DB_PORT`) -> `docker compose up -d --build` (сообщения о запуске сервисов печатает сам compose) ->
+  `docker compose logs -f scraper` (подробные логи только по скрейперу) -> код возврата контейнера `scraper` ->
+  `wait_for_cache_drain` (Redis с хоста по `DOCKER_REDIS_PORT`) -> `docker compose stop`. (2) Останавливается только
+  запущенное этим запуском (сравнение списка запущенных служб до и после `up`; `scraper` всегда). (3) `stop` по
+  умолчанию (быстрый следующий запуск, данные в томах целы); флага `--recreate` нет (пользователь не любит флаги,
+  старые контейнеры можно удалить в Docker Desktop); `down` не используется. (4) Миграции делает служба `migrate`
+  compose (worker, Beat и scraper ждут её), launcher их не запускает; при падении `migrate` `up` возвращает ошибку,
+  launcher печатает подсказку (`docker compose logs migrate`), останавливает запущенное и возвращает 1. (5) Код
+  возврата: код скрейпера (0/1/2), ошибка запуска - 1, Ctrl+C - 130 (остановка запущенного выполняется и при Ctrl+C,
+  повторный Ctrl+C её не прерывает). (6) Контекстный менеджер `DockerServices`, общий код - `compose.py` и
+  `redis_tools.py` из 5.2; `print`, английский без эмодзи, аргументов командной строки нет. (7) Конфликты: подсказки при
+  занятых портах и именах контейнеров. (8) Тесты на заглушках `subprocess`. (9) README: цепочка шагов и «что
+  запускать» (`poetry run book-scraper-docker` или `poetry run python -m launcher.docker_run`; без launcher:
+  `docker compose up -d --build`, остановка `docker compose stop`; заранее: Docker Desktop и заполненный `.env`; Poetry
+  нужен только для команды launcher). Описать и CI: ручных шагов нет, всё делает pipeline.
 
-- [ ] 5.3 Проверить, что оба режима действительно работают end-to-end на живом сайте.
+- [ ] 5.4 Docker: убрать `.:/app` из production-сервисов, привести в порядок `read_only`/права на логи, применить
+  `common-security` к scraper, healthcheck воркера, почистить устаревшие комментарии в compose. Заметка: вместе с
+  `.:/app` исчезает анонимный том `/app/.venv`, из-за которого после смены зависимостей контейнер мог получать старое
+  окружение; каталог логов `logs/docker/` и порты - из 5.1.
+
+- [ ] 5.5 Проверить, что оба режима (оба launcher'а) действительно работают end-to-end на живом сайте, в том числе
+  одновременно (порты, Redis и логи не пересекаются, см. 5.1).
 
 ## Этап 6. Тесты
 
