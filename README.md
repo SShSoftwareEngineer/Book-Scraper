@@ -122,21 +122,60 @@ poetry run flower -A book_scraper.celery_app --port=5555
 poetry run book-scraper
 ```
 
-### Docker Compose (Full Stack)
+### Docker Mode (Docker Compose, full stack)
+
+Everything runs in containers: Redis, PostgreSQL, the database migrations (the one-shot `migrate` service), the Celery
+worker, Celery Beat, Flower and the scraper (the one-shot `scraper` service).
+
+**Before the first run:** Docker Desktop and a filled `.env` (`cp .env.example .env`; compose needs `REGISTRY`,
+`IMAGE_NAME` and the `DB_*`, `REDIS_*_DB`, `LOG_LEVEL_*` values). Poetry is needed only for the launcher command
+(`poetry install`); the first start builds the images, which can take a few minutes.
+
+**Run everything with the launcher** (from the project root):
 
 ```bash
-# Start all services
-docker compose up -d
+poetry run book-scraper-docker
+# the same without the console script (the file is src/launcher/docker_run.py):
+poetry run python -m launcher.docker_run
+```
 
-# Check services
+The launcher does these steps and stops what it started at the end, also on Ctrl+C or an error:
+
+1. Checks that Docker is available and that the host ports of the services that are not running yet are free
+   (`DOCKER_REDIS_PORT` 6380, `DOCKER_DB_PORT` 5433, `DOCKER_FLOWER_PORT` 5556).
+2. Starts the whole stack with `docker compose up -d --build` (compose prints the progress). The `migrate` service
+   applies the database migrations first; the worker, Beat and the scraper wait for it. If it fails, the launcher
+   prints a hint (`docker compose logs migrate`), stops what it started and exits with `1`.
+3. Shows the logs of the `scraper` service until its container exits (the other services log to `logs/docker/`).
+4. Takes the exit code of the `scraper` container.
+5. Waits until the books left in the cache are saved (up to `COLLECT_INTERVAL` + 15 s, Redis is read on the host port
+   `DOCKER_REDIS_PORT`; no wait when the cache is empty).
+6. Stops the services that were not running before the launcher (`docker compose stop`: the containers and the volumes
+   stay, so the next start is fast). To remove the containers, use Docker Desktop or `docker compose down`.
+
+The exit code of the launcher is the exit code of the scraper (`0`, `1`, `2`, see "Exit Codes"); `1` is also
+returned when the stack could not be started (no Docker, a port or a container name is taken, migrations failed), and
+`130` when the run was interrupted with Ctrl+C.
+
+**Run it without the launcher:**
+
+```bash
+# Start all services (the scraper starts together with them and runs once)
+docker compose up -d --build
+
+# Check services, follow the scraper
 docker compose ps
+docker compose logs -f scraper
 
-# View Flower UI (the Docker mode uses its own host ports, see the table below)
+# Flower UI (the Docker mode uses its own host ports, see the table below)
 open http://localhost:5556
 
-# Stop everything
-docker compose down
+# Stop everything (the data stays in the volumes)
+docker compose stop
 ```
+
+**CI/CD:** there are no manual steps. The GitHub Actions pipeline (`.github/workflows/ci-cd.yaml`) runs the linters and
+the tests, then builds and publishes the four images; it does not use the launchers.
 
 ### Run Modes and Ports
 
@@ -179,7 +218,7 @@ to reset it remove the container.
    - Celery Beat runs the same task every `COLLECT_INTERVAL` seconds (60 by default) as a **safety net**: it saves the
      books left in the cache, e.g. after a crashed scraper. A tick that has not started within the interval is
      dropped (`expires`), so ticks do not pile up behind the parsing tasks. It works where the worker and Beat run
-     all the time (Docker); the local launcher waits for the cache to drain before stopping the services
+     all the time (Docker); the launchers wait for the cache to drain before stopping the services
    - Writes to PostgreSQL with conflict handling (`ON CONFLICT (url) DO NOTHING`); the log shows how many books were
      really inserted and how many were already in the database
    - Cleanup from Redis cache
@@ -400,9 +439,9 @@ says the same in words (`Run result: OK / PARTIAL / FAILED` with the reasons).
 
 A fatal problem (`1`) wins over a partial one (`2`). The decision logic is `cli.evaluate_run`. When the scraper runs
 in Docker, the completion banner is printed only for code `0`; otherwise a line about the problems is printed instead.
-The local launcher (`book-scraper-local`) exits with the code of the scraper; it returns `1` when a service could not
-be started (Flower port taken, Redis and Docker not available, migrations failed) and `130` when it was interrupted
-with Ctrl+C (the convention 128 + SIGINT: "stopped by the user", not a failure). The constants are in
+The launchers (`book-scraper-local`, `book-scraper-docker`) exit with the code of the scraper; a launcher returns `1`
+when a service could not be started (a port taken, Docker or Redis not available, migrations failed) and `130` when it
+was interrupted with Ctrl+C (the convention 128 + SIGINT: "stopped by the user", not a failure). The constants are in
 `book_scraper/exit_codes.py`. A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
 reason) instead of returning a result, so the scraper can see it (see "Database Write Errors").
 
@@ -420,6 +459,8 @@ book-scraper/
 │   └── config.py            # Pydantic settings
 ├── src/launcher/            # Launchers of the run modes
 │   ├── local_run.py         # Local mode (book-scraper-local)
+│   ├── docker_run.py        # Docker mode (book-scraper-docker)
+│   ├── runner.py            # What both launchers share: stop of what was started, console, result banner
 │   ├── redis_tools.py       # Redis check, waiting until the cache is empty
 │   ├── compose.py           # `docker compose` calls with hints for errors
 │   └── ports.py             # Check of the host ports

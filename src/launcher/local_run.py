@@ -11,27 +11,21 @@ Run it from the project root (`alembic.ini`, `docker-compose.yml`, `.env` and `l
 Запускайте из корня проекта (там ищутся `alembic.ini`, `docker-compose.yml`, `.env` и `logs/`).
 """
 
-import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
-from types import FrameType, TracebackType
 
 from book_scraper.config import flower_settings, logging_settings, redis_settings, scraper_settings
-from book_scraper.exit_codes import EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK
+from book_scraper.exit_codes import EXIT_FAILED
 from launcher.compose import compose_stop, compose_up, docker_available
 from launcher.ports import is_port_in_use
 from launcher.redis_tools import ping_redis, wait_for_cache_drain
+from launcher.runner import LINE, ServiceError, ServiceStack, run_mode
 
 LOGS_DIR = Path('logs') / 'local'  # logs of the local mode / логи локального режима
 REDIS_SERVICE = 'redis-local'  # compose service with the Redis of the local mode / служба Redis локального режима
 STOP_TIMEOUT = 5  # how long a service may take to stop before it is killed, sec. / время на остановку, с
-LINE = '=' * 70
-
-
-class ServiceError(Exception):
-    """ A service of the local mode could not be started (the message tells the user why) """
 
 
 def run_migrations() -> bool:
@@ -78,7 +72,7 @@ def run_scraper() -> int:
         return EXIT_FAILED
 
 
-class LocalServices:
+class LocalServices(ServiceStack):
     """
     Services of the local mode as a context manager: `with` starts them and always stops what was started, once,
     also on Ctrl+C or an error
@@ -91,21 +85,9 @@ class LocalServices:
     """
 
     def __init__(self) -> None:
+        super().__init__()
         self.processes: dict[str, subprocess.Popen] = {}
         self.redis_started = False
-        self._stopped = False
-
-    def __enter__(self) -> 'LocalServices':
-        try:
-            self.start()
-        except BaseException:
-            self.stop()  # __exit__ is not called when __enter__ fails / __exit__ не вызывается, если упал __enter__
-            raise
-        return self
-
-    def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
-                 traceback: TracebackType | None) -> None:
-        self.stop()
 
     def start(self) -> None:
         """
@@ -214,31 +196,21 @@ class LocalServices:
         print(f'   - Flower UI:  http://localhost:{flower_settings.port}')
         print(f'   - Logs:       ./{LOGS_DIR.as_posix()}/\n')
 
-    def stop(self) -> None:
+    def has_started(self) -> bool:
+        """ True if a process or the Redis container was started """
+        return bool(self.processes) or self.redis_started
+
+    def stop_services(self) -> None:
         """
-        Stop what this launcher started (the processes in reverse order, then the Redis container); the second call
-        does nothing, and Ctrl+C during the stop does not interrupt it
-        Останавливает то, что запустил этот launcher (процессы в обратном порядке, затем контейнер Redis); повторный
-        вызов ничего не делает, а Ctrl+C во время остановки её не прерывает
+        Stop what this launcher started: the processes in reverse order, then the Redis container
+        Останавливает то, что запустил этот launcher: процессы в обратном порядке, затем контейнер Redis
         """
-        if self._stopped:
-            return
-        self._stopped = True
-        if not self.processes and not self.redis_started:
-            return  # nothing was started / ничего не было запущено
-        previous_handler = signal.signal(signal.SIGINT, signal.SIG_IGN)
-        try:
-            print('\n' + LINE)
-            print('STOPPING SERVICES')
-            print(LINE)
-            for name, proc in reversed(self.processes.items()):
-                self._stop_process(name, proc)
-            if self.redis_started:
-                print(f'Stopping the {REDIS_SERVICE} container...')
-                compose_stop([REDIS_SERVICE])
-            print('All services stopped')
-        finally:
-            signal.signal(signal.SIGINT, previous_handler)
+        for name, proc in reversed(self.processes.items()):
+            self._stop_process(name, proc)
+        if self.redis_started:
+            print(f'Stopping the {REDIS_SERVICE} container...')
+            compose_stop([REDIS_SERVICE])
+        print('All services stopped')
 
     @staticmethod
     def _stop_process(name: str, proc: subprocess.Popen) -> None:
@@ -258,11 +230,6 @@ class LocalServices:
             print(f'Error stopping {name}: {err}')
 
 
-def _raise_keyboard_interrupt(_signum: int, _frame: FrameType | None) -> None:
-    """ SIGTERM handler: stop the same way as on Ctrl+C / Обработчик SIGTERM: остановка так же, как при Ctrl+C """
-    raise KeyboardInterrupt
-
-
 def main() -> int:
     """
     Run the local mode: start the services, run the scraper, stop the services
@@ -271,42 +238,10 @@ def main() -> int:
     Returns:
         int: Exit code of the scraper (0, 1 or 2); EXIT_FAILED if a service did not start; EXIT_INTERRUPTED on Ctrl+C
     """
-    signal.signal(signal.SIGTERM, _raise_keyboard_interrupt)
-    # Line buffering keeps the order of our messages and of the output of the child processes when stdout is a pipe
-    # (an IDE console, a file); on a terminal it is line-buffered anyway
-    # Построчная буферизация сохраняет порядок наших сообщений и вывода дочерних процессов, когда stdout - канал
-    # (консоль IDE, файл); на терминале он и так построчный
-    reconfigure = getattr(sys.stdout, 'reconfigure', None)
-    if reconfigure is not None:
-        reconfigure(line_buffering=True)
-    print('\n' + LINE)
-    print('BOOK SCRAPER: LOCAL MODE')
-    print(LINE + '\n')
-
-    exit_code = EXIT_FAILED
-    try:
-        with LocalServices() as services:
-            services.print_status()
-            exit_code = run_scraper()
-            # Give Beat (the safety net) a chance to save the books left in the cache, e.g. after a crashed scraper
-            # Даём Beat (страховке) шанс сохранить книги, оставшиеся в кэше, например после упавшего скрейпера
-            wait_for_cache_drain(redis_settings.host, redis_settings.port, redis_settings.cache_db,
-                                 timeout=scraper_settings.collect_interval + 15)
-    except ServiceError as err:
-        print(f'\nError: {err}')
-        return EXIT_FAILED
-    except KeyboardInterrupt:
-        print('\nInterrupted by user')
-        return EXIT_INTERRUPTED
-
-    print('\n' + LINE)
-    if exit_code == EXIT_OK:
-        print(f'SCRAPER COMPLETED (exit code {exit_code})')
-    else:
-        # 1 = failed, 2 = partial (see "Exit Codes" in the README)
-        print(f'SCRAPER FINISHED WITH PROBLEMS (exit code {exit_code}), see the log above')
-    print(LINE)
-    return exit_code
+    return run_mode(
+        'BOOK SCRAPER: LOCAL MODE', LocalServices(), run_scraper,
+        lambda: wait_for_cache_drain(redis_settings.host, redis_settings.port, redis_settings.cache_db,
+                                     timeout=scraper_settings.collect_interval + 15))
 
 
 if __name__ == '__main__':

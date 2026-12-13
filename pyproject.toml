@@ -21,6 +21,7 @@ dependencies = [
 [project.scripts]
 book-scraper = "book_scraper.cli:main"
 book-scraper-local = "launcher.local_run:main"
+book-scraper-docker = "launcher.docker_run:main"
 
 [tool.poetry]
 packages = [

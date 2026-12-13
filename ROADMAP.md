@@ -142,7 +142,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   нет Docker, остановленный Docker Desktop, сбой миграций (покрыты тестами).
   Замечание: Dockerfile содержит устаревшие комментарии с `docker run ... book-scraper-local` - в 5.4.
 
-- [ ] 5.3 Docker launcher (`src/launcher/docker_run.py`, команда `book-scraper-docker`).
+- [x] 5.3 Docker launcher (`src/launcher/docker_run.py`, команда `book-scraper-docker`).
   Разбор: `docker compose up --abort-on-container-exit --exit-code-from scraper` одним вызовом не подходит: одноразовая
   служба `migrate` завершается сама, и остановка сработает слишком рано (проверить при реализации).
   Решения пользователя: (1) Цепочка шагов: проверка Docker и портов (`DOCKER_REDIS_PORT`, `DOCKER_FLOWER_PORT`,
@@ -161,6 +161,35 @@ PostgreSQL) с тремя рабочими способами запуска: л
   запускать» (`poetry run book-scraper-docker` или `poetry run python -m launcher.docker_run`; без launcher:
   `docker compose up -d --build`, остановка `docker compose stop`; заранее: Docker Desktop и заполненный `.env`; Poetry
   нужен только для команды launcher). Описать и CI: ручных шагов нет, всё делает pipeline.
+  **Результат:** `src/launcher/docker_run.py` (`DockerServices`, `run_scraper`, `main() -> int`, команда
+  `book-scraper-docker` в `pyproject.toml`; после изменения нужен повторный `poetry install`). Цепочка: `docker` и
+  `docker compose config --services` / `ps --status running` (список служб и работающих до запуска) -> проверка
+  портов `DOCKER_REDIS_PORT`, `DOCKER_DB_PORT`, `DOCKER_FLOWER_PORT` только у служб, которые ещё не запущены (порт
+  работающего нашего контейнера не считается конфликтом) -> `docker compose rm -f scraper` (завершённый контейнер
+  прошлого запуска показал бы старые логи и старый код) -> `docker compose up -d --build` -> `docker compose logs
+  --follow --no-log-prefix scraper` -> код контейнера (`docker compose ps --all --quiet` + `docker inspect`) ->
+  `wait_for_cache_drain` (Redis с хоста, `DOCKER_REDIS_PORT`) -> `docker compose stop` служб, которые не работали до
+  запуска, и `scraper` (работавшее до launcher'а остаётся, об этом пишется строка). Отступление от решений: `up`
+  без `--wait` (одноразовые `migrate` и `scraper` завершаются штатно; здоровых зависимостей compose дожидается сам и
+  возвращает ошибку, если `migrate` упал; `--abort-on-container-exit` не нужен); `compose_up` получил параметр
+  `wait`. Общий код вынесен в `launcher/runner.py` (требование pylint к дублированию): `ServiceStack` (контекстный
+  менеджер: однократная остановка, игнор Ctrl+C во время остановки, `print_status`/`has_started`/`stop_services` у
+  наследника), `ServiceError`, `start_console` (SIGTERM -> `KeyboardInterrupt`, построчная буферизация),
+  `print_result`, `run_mode` (весь `main()`); `LocalServices` из 5.2 переведён на него без изменения поведения.
+  `compose.py`: `compose_remove`, `compose_services`, `compose_running_services`, `follow_logs`,
+  `container_exit_code`, подсказка при сбое `migrate` (`didn't complete successfully` -> `docker compose logs
+  migrate`) и при другой упавшей зависимости. README: раздел «Docker Mode» (цепочка, «что запускать», без launcher'а,
+  CI без ручных шагов), Exit Codes, структура; CLAUDE.md. Тесты: `tests/test_docker_run.py` (старт без `--wait`,
+  занятые порты, порт уже работающей службы, сбой `up` и подчистка, что останавливается, однократность, Ctrl+C и
+  SIGTERM, код контейнера 0/1/2/неизвестен, `main`) и дополнения `tests/test_launcher_tools.py`: 138 тестов, pylint
+  10/10 (код 0), mypy чисто. Проверено вживую (Docker 29.6.1, листинг из 20 книг): первый запуск со сборкой образов
+  (около 6 минут), код 0, 20 из 20 книг, все службы остановлены; повторный запуск с уже работающим `redis` (остался
+  работать, строка «Left running»); занятый порт 5556 - сообщение и код 1 без запуска и остановки; сбой миграций
+  (неверный `DB_PASSWORD` в окружении) - `up` вернул ошибку, запущенное остановлено, код 1; после рефакторинга оба
+  launcher'а (Docker и локальный) отработали с кодом 0, портов 5555/5556/6379/6380 никто не слушает. Не проверено
+  вживую: Ctrl+C (покрыт тестами). Замечания: при первой сборке compose печатает весь вывод сборки (около тысячи
+  строк; `--quiet-build` скрыл бы и причину сбоя сборки, поэтому не добавлен); баннер скрейпера в контейнере советует
+  `docker-compose down` (текст не менялся: для запуска без launcher'а он подходит).
 
 - [ ] 5.4 Docker: убрать `.:/app` из production-сервисов, привести в порядок `read_only`/права на логи, применить
   `common-security` к scraper, healthcheck воркера, почистить устаревшие комментарии в compose. Заметка: вместе с

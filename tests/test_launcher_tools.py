@@ -3,6 +3,8 @@ Unit tests for the helpers of the launchers: ports, `docker compose` calls and R
 """
 
 import socket
+from types import SimpleNamespace
+
 import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError
 
@@ -118,6 +120,120 @@ def test_compose_stop_runs_stop_for_the_services(fake_compose):
     """ Test the command of compose_stop. """
     assert compose.compose_stop(['redis-local']) is True
     assert fake_compose.commands == [['docker', 'compose', 'stop', 'redis-local']]
+
+
+def test_compose_up_without_wait_for_the_whole_stack(fake_compose):
+    """ Test that wait=False drops --wait and an empty service list starts the whole stack. """
+    assert compose.compose_up([], build=True, wait=False) is True
+    assert fake_compose.commands == [['docker', 'compose', 'up', '-d', '--build']]
+
+
+def test_compose_remove_removes_only_stopped_containers(fake_compose):
+    """ Test the command of compose_remove (`rm -f` leaves a running container alone). """
+    assert compose.compose_remove(['scraper']) is True
+    assert fake_compose.commands == [['docker', 'compose', 'rm', '-f', 'scraper']]
+
+
+@pytest.mark.parametrize('output', [
+    'service "migrate" didn\'t complete successfully: exit 1',
+    'dependency failed to start: container migrate-book-scraper exited (1)',
+])
+def test_explain_compose_error_points_to_the_migrate_logs(output):
+    """ Test that a failed migrate service gives the hint with the command that shows the reason. """
+    hint = compose.explain_compose_error(output)
+
+    assert hint is not None
+    assert 'docker compose logs migrate' in hint
+
+
+def test_explain_compose_error_handles_other_failed_dependencies():
+    """ Test that another failed service gives the general hint. """
+    hint = compose.explain_compose_error('service "redis" didn\'t complete successfully: exit 1')
+
+    assert hint is not None
+    assert 'logs <service>' in hint
+
+
+class FakeRun:  # pylint: disable=too-few-public-methods
+    """ Stand-in for subprocess.run: answers the prepared (code, stdout, stderr) per command """
+
+    def __init__(self, answers):
+        self.answers = answers
+        self.commands = []
+
+    def __call__(self, command, **_kwargs):
+        self.commands.append(command)
+        code, out, err = self.answers.pop(0)
+        return SimpleNamespace(returncode=code, stdout=out, stderr=err)
+
+
+def test_compose_services_lists_the_services(monkeypatch):
+    """ Test that `config --services` output is turned into a set of names. """
+    run = FakeRun([(0, 'redis\npostgres\n\nscraper\n', '')])
+    monkeypatch.setattr(compose.subprocess, 'run', run)
+
+    assert compose.compose_services() == {'redis', 'postgres', 'scraper'}
+    assert run.commands == [['docker', 'compose', 'config', '--services']]
+
+
+def test_compose_running_services_asks_only_for_running_ones(monkeypatch):
+    """ Test the command of compose_running_services. """
+    run = FakeRun([(0, 'redis\n', '')])
+    monkeypatch.setattr(compose.subprocess, 'run', run)
+
+    assert compose.compose_running_services() == {'redis'}
+    assert run.commands == [['docker', 'compose', 'ps', '--services', '--status', 'running']]
+
+
+def test_compose_query_failure_prints_the_hint_and_returns_none(monkeypatch, capsys):
+    """ Test that a failed query (Docker is down) gives None and the hint. """
+    monkeypatch.setattr(compose.subprocess, 'run',
+                        FakeRun([(1, '', 'error during connect: open //./pipe/dockerDesktopLinuxEngine')]))
+
+    assert compose.compose_services() is None
+    out = capsys.readouterr().out
+    assert 'failed (exit code 1)' in out
+    assert 'Docker Desktop' in out
+
+
+def test_compose_query_reports_missing_docker(monkeypatch, capsys):
+    """ Test that a missing `docker` command in a query gives None, not an exception. """
+
+    def fake_run(command, **_kwargs):
+        raise FileNotFoundError(command[0])
+
+    monkeypatch.setattr(compose.subprocess, 'run', fake_run)
+
+    assert compose.compose_running_services() is None
+    assert 'Could not run docker' in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('state, expected', [('exited 2', 2), ('exited 0', 0), ('running 0', None),
+                                             ('exited -1', -1)])
+def test_container_exit_code_reads_the_state_of_the_container(monkeypatch, state, expected):
+    """ Test that the exit code is returned for a stopped container only (a running one has none yet). """
+    run = FakeRun([(0, 'abc123\n', ''), (0, state + '\n', '')])
+    monkeypatch.setattr(compose.subprocess, 'run', run)
+
+    assert compose.container_exit_code('scraper') == expected
+    assert run.commands[0] == ['docker', 'compose', 'ps', '--all', '--quiet', 'scraper']
+    assert run.commands[1][:2] == ['docker', 'inspect']
+
+
+def test_container_exit_code_is_none_without_a_container(monkeypatch):
+    """ Test that a service without a container (ps prints nothing) has no exit code. """
+    monkeypatch.setattr(compose.subprocess, 'run', FakeRun([(0, '', '')]))
+
+    assert compose.container_exit_code('scraper') is None
+
+
+def test_follow_logs_runs_compose_logs_follow(monkeypatch):
+    """ Test the command of follow_logs: follow, without the service prefix. """
+    run = FakeRun([(0, '', '')])
+    monkeypatch.setattr(compose.subprocess, 'run', run)
+
+    assert compose.follow_logs('scraper') == 0
+    assert run.commands == [['docker', 'compose', 'logs', '--follow', '--no-log-prefix', 'scraper']]
 
 
 def test_compose_reports_missing_docker_instead_of_crashing(monkeypatch, capsys):

@@ -43,6 +43,10 @@ def explain_compose_error(output: str) -> str | None:
     if any(sign in text for sign in ('error during connect', 'cannot connect to the docker daemon',
                                      'docker daemon is not running', 'pipe/docker')):
         return 'Docker is not running. Start Docker Desktop and run again'
+    if 'migrate' in text and ("didn't complete successfully" in text or 'dependency failed to start' in text):
+        return 'The database migration failed: see `docker compose logs migrate` (check the DB_* settings in .env)'
+    if 'dependency failed to start' in text or "didn't complete successfully" in text:
+        return 'A service failed to start: see `docker compose logs <service>` for the reason'
     return None
 
 
@@ -89,18 +93,21 @@ def _run_checked(args: list[str]) -> bool:
     return False
 
 
-def compose_up(services: list[str], build: bool = False) -> bool:
+def compose_up(services: list[str], build: bool = False, wait: bool = True) -> bool:
     """
-    Start the services in the background and wait until they are healthy (`up -d --wait`)
-    Запускает сервисы в фоне и ждёт, пока они станут healthy (`up -d --wait`)
+    Start the services in the background (`up -d`), by default also wait until they are healthy (`--wait`)
+    Запускает сервисы в фоне (`up -d`), по умолчанию ещё и ждёт, пока они станут healthy (`--wait`)
 
     Args:
-        services: Names of the compose services (a service of a profile starts when it is named)
+        services: Names of the compose services (a service of a profile starts when it is named); empty = all
         build: Build the images before the start
+        wait: Wait until the services are healthy (not for a stack with one-shot services: they exit by design)
     Returns:
-        bool: True if the services are up and healthy
+        bool: True if the services are up (and healthy, if waited for)
     """
-    args = ['up', '-d', '--wait']
+    args = ['up', '-d']
+    if wait:
+        args.append('--wait')
     if build:
         args.append('--build')
     return _run_checked([*args, *services])
@@ -117,3 +124,91 @@ def compose_stop(services: list[str]) -> bool:
         bool: True if the services are stopped
     """
     return _run_checked(['stop', *services])
+
+
+def compose_remove(services: list[str]) -> bool:
+    """
+    Remove the stopped containers of the services (a running container is left alone)
+    Удаляет остановленные контейнеры сервисов (работающий контейнер не трогает)
+
+    Args:
+        services: Names of the compose services
+    Returns:
+        bool: True if the call succeeded
+    """
+    return _run_checked(['rm', '-f', *services])
+
+
+def _query(command: list[str]) -> list[str] | None:
+    """ Run a `docker` command quietly and return the non-empty lines of its output, None if it failed """
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                check=False)
+    except OSError as err:
+        print(f'Could not run docker: {err}')
+        return None
+    if result.returncode != 0:
+        print(f'`{" ".join(command)}` failed (exit code {result.returncode})')
+        _echo(result.stderr)
+        hint = explain_compose_error(result.stderr)
+        if hint:
+            print(f'Hint: {hint}')
+        return None
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def compose_services() -> set[str] | None:
+    """
+    Names of all services of the stack that start without a profile (the `redis-local` service is not among them)
+    Имена всех сервисов стека, которые стартуют без профиля (службы `redis-local` среди них нет)
+
+    Returns:
+        set[str] | None: The names, None if compose failed (e.g. Docker is not running or `.env` lacks a variable)
+    """
+    lines = _query(['docker', 'compose', 'config', '--services'])
+    return None if lines is None else set(lines)
+
+
+def compose_running_services() -> set[str] | None:
+    """
+    Names of the services that are running now
+    Имена сервисов, которые работают сейчас
+
+    Returns:
+        set[str] | None: The names, None if compose failed
+    """
+    lines = _query(['docker', 'compose', 'ps', '--services', '--status', 'running'])
+    return None if lines is None else set(lines)
+
+
+def follow_logs(service: str) -> int:
+    """
+    Show the logs of a service as they appear; returns when the container of the service exits
+    Показывает логи сервиса по мере появления; возвращается, когда контейнер сервиса завершается
+
+    Args:
+        service: Name of the compose service
+    Returns:
+        int: Exit code of `docker compose logs`
+    """
+    return subprocess.run(['docker', 'compose', 'logs', '--follow', '--no-log-prefix', service], check=False).returncode
+
+
+def container_exit_code(service: str) -> int | None:
+    """
+    Exit code of the (stopped) container of a service
+    Код возврата (остановленного) контейнера сервиса
+
+    Args:
+        service: Name of the compose service
+    Returns:
+        int | None: The exit code, None if the container is not found or still running
+    """
+    ids = _query(['docker', 'compose', 'ps', '--all', '--quiet', service])
+    if not ids:
+        return None
+    states = _query(['docker', 'inspect', '--format', '{{.State.Status}} {{.State.ExitCode}}', ids[0]])
+    if not states:
+        return None
+    status, _, code = states[0].partition(' ')
+    return int(code) if status == 'exited' and code.lstrip('-').isdigit() else None

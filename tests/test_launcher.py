@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from book_scraper.exit_codes import EXIT_FAILED, EXIT_INTERRUPTED, EXIT_OK, EXIT_PARTIAL
-from launcher import local_run
+from launcher import local_run, runner
 from launcher.local_run import LocalServices, ServiceError
 
 
@@ -319,7 +319,7 @@ def test_stop_kills_a_process_that_does_not_terminate(env):
 def test_stop_ignores_ctrl_c_while_stopping(env, monkeypatch):  # pylint: disable=unused-argument
     """ Test that SIGINT is ignored during the stop and the previous handler is restored afterwards. """
     changes = []
-    monkeypatch.setattr(local_run.signal, 'signal',
+    monkeypatch.setattr(runner.signal, 'signal',
                         lambda signum, handler: changes.append((signum, handler)) or 'previous-handler')
 
     with LocalServices():
@@ -371,7 +371,7 @@ def fixture_main_env(monkeypatch):
     def fake_signal(signum, handler):
         handlers[signum] = handler
 
-    monkeypatch.setattr(local_run.signal, 'signal', fake_signal)
+    monkeypatch.setattr(runner.signal, 'signal', fake_signal)
     return state
 
 
