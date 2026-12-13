@@ -45,6 +45,12 @@ build-backend = "poetry.core.masonry.api"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+# By default only the unit tests run; `pytest -m integration` runs the integration tests (the last -m wins)
+addopts = "--strict-markers -m 'not integration and not live'"
+markers = [
+    "integration: needs something outside the Python process (a real browser, Redis, PostgreSQL); set automatically for tests/integration",
+    "live: opens the real site books.toscrape.com; never part of a normal run",
+]
 
 #----- PyLint config -----
 
@@ -75,6 +81,9 @@ disable = ["fixme", ]
 
 [tool.mypy]
 python_version = "3.14"
+# conftest.py of tests/unit and tests/integration share a basename: resolve modules from the project root and src
+explicit_package_bases = true
+mypy_path = "src"
 exclude = [
     '^.venv/',
     '^Notes/',

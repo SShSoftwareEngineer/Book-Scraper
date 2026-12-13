@@ -11,8 +11,9 @@ Scraper for https://books.toscrape.com built on Playwright + Celery + Redis + Po
 ```powershell
 poetry install                         # incl. dev group (pylint, mypy, pytest); flower is a main dependency
 poetry run alembic upgrade head       # create/upgrade the DB schema (DB_* from .env); launcher and compose do it themselves
-poetry run pytest                      # all tests
-poetry run pytest tests/test_tasks.py::test_bulk_save_to_db_skips_invalid_json   # single test
+poetry run pytest                      # unit tests (tests/unit); integration and live tests are excluded by `addopts`
+poetry run pytest -m integration       # integration tests (tests/integration, need Chromium/Docker as stage 6 adds them)
+poetry run pytest tests/unit/book_scraper/test_bulk_save_to_db.py::test_bulk_save_to_db_skips_invalid_json   # single test
 poetry run pylint .                    # CI runs this on the whole repo
 poetry run mypy .                      # CI runs this too (python_version 3.14)
 
@@ -54,7 +55,7 @@ Things that are easy to get wrong:
 
 ## Tests
 
-`tests/test_tasks.py` covers `tasks.collect_and_save` and `tasks.bulk_save_to_db`, `tests/test_db.py` covers `db.db_connection`, `tests/test_models.py` covers the normalization functions, `parse_product_info` and `parsers.build_book`, `tests/test_alembic_config.py` checks that `alembic.ini` is ASCII-only, `tests/test_launcher.py` covers `launcher.local_run` (start and stop of the services, exit codes, Ctrl+C, `run_migrations`), `tests/test_docker_run.py` covers `launcher.docker_run` (ports, what is stopped, exit code of the container, Ctrl+C) and `tests/test_launcher_tools.py` the helpers (`ports`, `compose`, `redis_tools`), `tests/test_cli.py` covers the skipped-books summary and `cli.evaluate_run`; all use monkeypatched fake cache/DB objects (no real Redis or Postgres). The HTML parser itself and config are untested.
+`tests/unit/` mirrors `src/`: `tests/unit/book_scraper/` and `tests/unit/launcher/` (file names are unique, there are no `__init__.py`), `tests/unit/test_alembic_config.py` checks that `alembic.ini` is ASCII-only. `tests/unit/conftest.py` holds the shared stand-ins as fixtures (factories `make_book`, `make_book_model`, `new_cache`, `new_connection`, and `now`). `test_collect_and_save.py` and `test_bulk_save_to_db.py` cover `tasks.collect_and_save` and `tasks.bulk_save_to_db`, `test_db.py` covers `db.db_connection`, `test_models.py` the normalization functions, `parse_product_info` and `parsers.build_book`, `test_cli.py` the skipped-books summary and `cli.evaluate_run`; `launcher/test_launcher.py` covers `launcher.local_run` (start and stop of the services, exit codes, Ctrl+C, `run_migrations`), `launcher/test_docker_run.py` covers `launcher.docker_run` (ports, what is stopped, exit code of the container, Ctrl+C) and `launcher/test_launcher_tools.py` the helpers (`ports`, `compose`, `redis_tools`); all use monkeypatched fake cache/DB objects (no real Redis or Postgres). `tests/integration/` is for tests that need something outside the Python process; `tests/integration/conftest.py` marks every test there as `integration`. Markers `integration` and `live` are registered in `pyproject.toml` (`--strict-markers`) and excluded by default (`addopts = -m 'not integration and not live'`); `pytest -m integration` runs them (the last `-m` wins). The folder is an empty skeleton until items 6.2 and 6.3 of `ROADMAP.md`. The HTML parser itself and config are untested.
 
 ## Local-only files
 
