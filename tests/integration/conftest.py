@@ -216,7 +216,7 @@ def fixture_redis_cache(monkeypatch: pytest.MonkeyPatch, redis_server: Server) -
     try:
         yield client
     finally:
-        client.close()
+        client.close()  # pylint: disable=no-member
 
 
 @pytest.fixture(name='eager_celery')
