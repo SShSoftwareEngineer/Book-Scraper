@@ -95,7 +95,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   - Замечание для Windows: `pylint` падает с `UnicodeEncodeError` при выводе сообщения с символом `£` в консоли cp1251;
     обходится `PYTHONUTF8=1`, на CI (Linux) не проявляется.
 
-- [ ] 6.3 Integration-тесты с реальными Redis и Postgres (контейнеры); покрытие с порогом.
+- [x] 6.3 Integration-тесты с реальными Redis и Postgres (контейнеры); покрытие с порогом.
   **Перенесено из 6.2:** в `tests/integration` уже лежат тесты парсера на настоящем Chromium (HTML-фикстуры), поэтому
   integration-окружению нужен Chromium (`playwright install chromium`); порог покрытия считается по `pytest-cov`,
   добавленному в 6.2 (замер после 6.2: 94% на unit + integration + live). Тест классификации ошибок
@@ -118,6 +118,24 @@ PostgreSQL) с тремя рабочими способами запуска: л
   `if __name__ == '__main__'` и `pragma: no cover`); порог `fail_under` ставится после замера на уровень чуть ниже
   измеренного (округление вниз); обычный `pytest` идёт без `--cov`, покрытие unit + integration со сквозным порогом
   считает CI (8.2), локально: `pytest -m "integration or not integration" --cov`.
+  **Результат:** 46 integration-тестов (17 парсера в Chromium из 6.2 + 29 новых на контейнерах), всего 338 тестов
+  (291 unit, 46 integration, 1 live); `pylint .` 10.00/10, `mypy .` чистый. Покрытие 95.28% (ветви включены,
+  `__main__.py` исключён); `fail_under = 95` в `pyproject.toml`. Порог проходят и одни unit-тесты (integration проверяют
+  тот же код на настоящих сервисах), поэтому unit-job в CI может запускать `pytest --cov`. Что сделано:
+  - `testcontainers 4.15.0` в dev-группе (`poetry.lock` обновлён); образы `postgres:17-alpine` и `redis:8-alpine`
+    закреплены константами в `tests/integration/conftest.py`; контейнеры сессионные и ленивые; без Docker тест падает
+    с сообщением `Cannot start the container ...` (проверено подменой `DOCKER_HOST`).
+  - Схема создаётся настоящим `alembic upgrade head` в отдельном процессе (как в launcher и сервисе `migrate`); тесты
+    миграций работают на отдельной свежей базе, остальные перед тестом очищают `books` (`TRUNCATE`), Redis - `FLUSHDB`.
+  - Файлы: `test_database.py` (5), `test_migrations.py` (9), `test_bulk_save_postgres.py` (9), `test_cache_redis.py` (3),
+    `test_pipeline.py` (3). Настоящая БД подтвердила разбор строк: переполнение `NUMERIC(10,2)` даёт `database_data`,
+    нарушенный `CHECK` - `database_constraint`, потерянная таблица не ведёт к перебору по одной.
+  - Образцы книг (`make_book`, `make_book_model`, `now`) перенесены из `tests/unit/conftest.py` в общий
+    `tests/conftest.py`, чтобы их видели и integration-тесты.
+  - Документация: `docs/testing.md`, `CLAUDE.md`, README обновлены (Docker, команды, состав, покрытие).
+  - Для 8.2: unit-job `pytest --cov` (Docker и Chromium не нужны); integration-job `pytest -m integration` (нужны
+    Chromium и Docker); порог 95 стоит на запас 0.28 п.п. и измерен на Windows - после первого прогона на Linux
+    сверить и при необходимости снизить; сам порог дублировать в workflow не нужно.
 
 ## Этап 7. Документация в коде
 
@@ -137,6 +155,9 @@ PostgreSQL) с тремя рабочими способами запуска: л
   **Перенесено из 6.3:** проверка миграций (`upgrade`, `downgrade`, `upgrade`) - это интеграционный тест из 6.3, CI его
   только запускает; покрытие unit + integration со сквозным порогом `fail_under` считается командой `pytest --cov`;
   runner'у нужен Docker (на `ubuntu-24.04` есть).
+  **Результат 6.3 для этого пункта:** порог `fail_under = 95` уже в `pyproject.toml` (достаточно `pytest --cov`); unit-job не
+  требует ни Docker, ни Chromium; integration-job требует оба (контейнеры поднимает `testcontainers`, `services:` не
+  нужны); после первого прогона на Linux сверить измеренное покрытие с порогом (см. результат 6.3).
 
 - [ ] 8.3 Сборка и публикация Docker-образов: проверить после реструктуризации.
 

@@ -1,14 +1,23 @@
 """
-Fixtures shared by the tests that drive a real Chromium (tests/integration and tests/live)
-Фикстуры, общие для тестов с настоящим Chromium (tests/integration и tests/live)
+Fixtures shared by all the tests: sample books (unit and integration) and a real Chromium (integration and live)
+Фикстуры, общие для всех тестов: образцы книг (unit и integration) и настоящий Chromium (integration и live)
+
+Fixtures return factories (`make_book`, ...), so a test builds as many objects as it needs.
+Фикстуры возвращают фабрики (`make_book`, ...), поэтому тест создаёт столько объектов, сколько нужно.
 """
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from playwright.async_api import Page, Route, async_playwright  # pylint: disable=import-error
+
+from book_scraper.models import Book
+
+NOW = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
 
 # A served page: (HTTP status, body). Pages are matched by the full URL.
 # Отдаваемая страница: (HTTP-статус, тело). Страницы ищутся по полному URL.
@@ -43,3 +52,50 @@ def fixture_run_in_browser() -> Callable[..., Any]:
         return asyncio.run(scenario())
 
     return run_in_browser
+
+
+@pytest.fixture(name='now')
+def fixture_now() -> datetime:
+    """ The fixed moment used as the default `scraped_at` of the sample books. """
+    return NOW
+
+
+@pytest.fixture(name='make_book_model')
+def fixture_make_book_model() -> Callable[..., Book]:
+    """ Factory of valid sample `Book` objects. """
+
+    def make_book_model(title='Book', url='https://example.test/book', scraped_at=NOW) -> Book:
+        """
+        Create a valid sample `Book`.
+
+        Args:
+            title (str, optional): The title of the book. Defaults to 'Book'.
+            url (str, optional): The URL of the book. Defaults to 'https://example.test/book'.
+            scraped_at (datetime, optional): The moment of the scrape. Defaults to `NOW`.
+        Returns:
+            Book: A valid book.
+        """
+        return Book(
+            title=title, category='Fiction', price=Decimal('10.00'), currency='GBP', rating=3, available=5,
+            image_url='https://example.test/image.jpg', description='Description', upc='abc123',
+            product_type='Books', price_excl_tax=Decimal('10.00'), price_incl_tax=Decimal('10.00'),
+            tax=Decimal('0.00'), reviews_count=0, extra_info={}, url=url, scraped_at=scraped_at,
+        )
+
+    return make_book_model
+
+
+@pytest.fixture(name='make_book')
+def fixture_make_book(make_book_model: Callable[..., Book]) -> Callable[..., str]:
+    """ Factory of sample books as the JSON string that `parse_book` stores in the cache. """
+
+    def make_book(title='Book', url='https://example.test/book', scraped_at=NOW) -> str:
+        """
+        Create a sample book as the JSON string that `parse_book` stores in the cache.
+
+        Returns:
+            str: JSON of a valid `Book` (arguments as in `make_book_model`).
+        """
+        return make_book_model(title, url, scraped_at).model_dump_json()
+
+    return make_book

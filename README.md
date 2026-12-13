@@ -512,7 +512,7 @@ book-scraper/
 
 ```bash
 poetry run pytest                 # unit tests (default), no Redis / PostgreSQL / browser / network needed
-poetry run pytest -m integration  # parser on saved HTML in a real Chromium (playwright install chromium)
+poetry run pytest -m integration  # real Chromium (playwright install chromium) + Redis/PostgreSQL in Docker containers
 poetry run pytest -m live         # canary on the real site (needs Chromium and internet access)
 ```
 

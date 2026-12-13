@@ -1,20 +1,16 @@
 """
-Shared fixtures of the unit tests: sample books and stand-ins for the Redis cache and the database connection
-Общие фикстуры unit-тестов: образцы книг и заглушки кэша Redis и соединения с БД
+Shared fixtures of the unit tests: stand-ins for the Redis cache and the database connection, raw book values
+(the sample books are in tests/conftest.py)
+Общие фикстуры unit-тестов: заглушки кэша Redis и соединения с БД, сырые значения книги
+(образцы книг - в tests/conftest.py)
 
-Fixtures return factories (`make_book`, `new_cache`, ...), so a test builds as many objects as it needs.
-Фикстуры возвращают фабрики (`make_book`, `new_cache`, ...), поэтому тест создаёт столько объектов, сколько нужно.
+Fixtures return factories (`new_cache`, `make_raw`, ...), so a test builds as many objects as it needs.
+Фикстуры возвращают фабрики (`new_cache`, `make_raw`, ...), поэтому тест создаёт столько объектов, сколько нужно.
 """
 
 from collections.abc import Callable
-from datetime import UTC, datetime
-from decimal import Decimal
 
 import pytest
-
-from book_scraper.models import Book
-
-NOW = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
 
 
 class FakeCache:
@@ -121,53 +117,6 @@ class FakeConnection:
     def close(self):
         """ Mark the connection as closed. """
         self.closed = True
-
-
-@pytest.fixture(name='now')
-def fixture_now() -> datetime:
-    """ The fixed moment used as the default `scraped_at` of the sample books. """
-    return NOW
-
-
-@pytest.fixture(name='make_book_model')
-def fixture_make_book_model() -> Callable[..., Book]:
-    """ Factory of valid sample `Book` objects. """
-
-    def make_book_model(title='Book', url='https://example.test/book', scraped_at=NOW) -> Book:
-        """
-        Create a valid sample `Book`.
-
-        Args:
-            title (str, optional): The title of the book. Defaults to 'Book'.
-            url (str, optional): The URL of the book. Defaults to 'https://example.test/book'.
-            scraped_at (datetime, optional): The moment of the scrape. Defaults to `NOW`.
-        Returns:
-            Book: A valid book.
-        """
-        return Book(
-            title=title, category='Fiction', price=Decimal('10.00'), currency='GBP', rating=3, available=5,
-            image_url='https://example.test/image.jpg', description='Description', upc='abc123',
-            product_type='Books', price_excl_tax=Decimal('10.00'), price_incl_tax=Decimal('10.00'),
-            tax=Decimal('0.00'), reviews_count=0, extra_info={}, url=url, scraped_at=scraped_at,
-        )
-
-    return make_book_model
-
-
-@pytest.fixture(name='make_book')
-def fixture_make_book(make_book_model: Callable[..., Book]) -> Callable[..., str]:
-    """ Factory of sample books as the JSON string that `parse_book` stores in the cache. """
-
-    def make_book(title='Book', url='https://example.test/book', scraped_at=NOW) -> str:
-        """
-        Create a sample book as the JSON string that `parse_book` stores in the cache.
-
-        Returns:
-            str: JSON of a valid `Book` (arguments as in `make_book_model`).
-        """
-        return make_book_model(title, url, scraped_at).model_dump_json()
-
-    return make_book
 
 
 @pytest.fixture(name='new_cache')
