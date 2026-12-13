@@ -209,14 +209,14 @@ def fixture_empty_database(monkeypatch: pytest.MonkeyPatch, postgres_server: Ser
 @pytest.fixture(name='redis_cache')
 def fixture_redis_cache(monkeypatch: pytest.MonkeyPatch, redis_server: Server) -> Iterator[redis.Redis]:
     """ The book cache of one test: an empty Redis database, used by the tasks instead of the default client. """
-    client = redis.Redis(host=redis_server.host, port=redis_server.port, db=redis_settings.cache_db,
-                         decode_responses=True)
+    client = redis.Redis(  # type: ignore[call-arg]
+        host=redis_server.host, port=redis_server.port, db=redis_settings.cache_db, decode_responses=True)
     client.flushdb()
     monkeypatch.setattr(tasks, 'cache', client)
     try:
         yield client
     finally:
-        client.close()
+        client.close()  # pylint: disable=no-member
 
 
 @pytest.fixture(name='eager_celery')
