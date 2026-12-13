@@ -136,7 +136,9 @@ class DockerSettings(BaseSettings):
     flower_port: int = Field(default=5556, description='Host port of the Docker mode Flower web UI')
     db_port: int = Field(default=5433, description='Host port of the Docker mode PostgreSQL')
 
-    model_config = SettingsConfigDict(**BASE_MODEL_CONFIG, env_prefix='DOCKER_')
+    # env_ignore_empty: a blank `DOCKER_REDIS_PORT=` in .env (as in .env.example) means "use the default"
+    # env_ignore_empty: пустое `DOCKER_REDIS_PORT=` в .env (как в .env.example) означает «взять значение по умолчанию»
+    model_config = SettingsConfigDict(**BASE_MODEL_CONFIG, env_prefix='DOCKER_', env_ignore_empty=True)
 
 
 # pylint: disable=too-many-instance-attributes

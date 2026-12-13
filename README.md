@@ -65,7 +65,39 @@ Professional-grade data extraction system demonstrating ETL principles, async pr
 
 ## 🚀 Quick Start
 
-### Local Development (Poetry)
+### Local Mode (Poetry)
+
+Only Redis runs in Docker; PostgreSQL, the Celery services and the scraper run on the host.
+
+**Before the first run:** Docker Desktop (for Redis only), PostgreSQL on the host (`DB_*` in `.env`, port 5432 by
+default), `poetry install`, `poetry run playwright install chromium`, a filled `.env` (`cp .env.example .env`).
+
+**Run everything with the launcher** (from the project root):
+
+```bash
+poetry run book-scraper-local
+# the same without the console script (the file is src/launcher/local_run.py):
+poetry run python -m launcher.local_run
+```
+
+The launcher does these steps and stops what it started at the end, also on Ctrl+C or an error:
+
+1. Checks that the Flower port (`FLOWER_PORT`, 5555) is free.
+2. Checks Redis on `REDIS_HOST:REDIS_PORT`. If it answers, uses it as it is (the launcher does not stop it); if not,
+   starts the `redis-local` container (`docker compose up -d --wait redis-local`).
+3. Applies the database migrations (`alembic upgrade head`), which also proves that PostgreSQL is reachable.
+4. Starts the Celery worker, Celery Beat and Flower (all three are required; logs of the worker and Beat are in
+   `logs/local/`, Flower prints to the console).
+5. Runs the scraper (`python -m book_scraper`; its log level and settings come from `.env`).
+6. Waits until the books left in the cache are saved (up to `COLLECT_INTERVAL` + 15 s, no wait when the cache is
+   empty).
+7. Stops Flower, Beat and the worker, then the `redis-local` container if the launcher started it.
+
+The exit code of the launcher is the exit code of the scraper (`0`, `1`, `2`, see "Exit Codes"); `1` is also
+returned when a service could not be started (Flower port taken, no Docker, migrations failed), and `130` when the run
+was interrupted with Ctrl+C.
+
+**Run the parts yourself** (for debugging):
 
 ```bash
 # Install dependencies
@@ -118,7 +150,7 @@ a Docker worker never takes the tasks of a local run and the two modes can run a
 | Redis (host port) | `6379` (`REDIS_PORT`) | `6380` (`DOCKER_REDIS_PORT`) |
 | PostgreSQL (host port) | `5432` (`DB_PORT`, installed on the host) | `5433` (`DOCKER_DB_PORT`) |
 | Flower (host port) | `5555` (`FLOWER_PORT`) | `5556` (`DOCKER_FLOWER_PORT`) |
-| Logs | `logs/` (`logs/local/` after ROADMAP 5.2) | `logs/docker/` |
+| Logs | `logs/local/` | `logs/docker/` |
 
 Inside the Docker network the containers always use the standard ports (`redis:6379`, `postgres:5432`, Flower
 `5555`); the `DOCKER_*` variables change only the ports published on the host and are optional (the defaults are
@@ -368,8 +400,10 @@ says the same in words (`Run result: OK / PARTIAL / FAILED` with the reasons).
 
 A fatal problem (`1`) wins over a partial one (`2`). The decision logic is `cli.evaluate_run`. When the scraper runs
 in Docker, the completion banner is printed only for code `0`; otherwise a line about the problems is printed instead.
-The local launcher shows the code in its final banner; passing it on as the launcher's own exit code is planned
-(ROADMAP 5.2). A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
+The local launcher (`book-scraper-local`) exits with the code of the scraper; it returns `1` when a service could not
+be started (Flower port taken, Redis and Docker not available, migrations failed) and `130` when it was interrupted
+with Ctrl+C (the convention 128 + SIGINT: "stopped by the user", not a failure). The constants are in
+`book_scraper/exit_codes.py`. A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
 reason) instead of returning a result, so the scraper can see it (see "Database Write Errors").
 
 ## 📝 Project Structure
@@ -378,18 +412,23 @@ reason) instead of returning a result, so the scraper can see it (see "Database 
 book-scraper/
 ├── src/book_scraper/
 │   ├── cli.py               # Scraper entry point (book-scraper)
-│   ├── launcher.py          # Local launcher (book-scraper-local)
+│   ├── exit_codes.py        # Exit codes of the scraper and of the launchers
 │   ├── celery_app.py        # Celery configuration
 │   ├── tasks.py             # Celery task definitions
 │   ├── parsers.py           # Book parsing logic (async), HTTP status classification
 │   ├── exceptions.py        # Permanent / temporary scraping errors
 │   └── config.py            # Pydantic settings
+├── src/launcher/            # Launchers of the run modes
+│   ├── local_run.py         # Local mode (book-scraper-local)
+│   ├── redis_tools.py       # Redis check, waiting until the cache is empty
+│   ├── compose.py           # `docker compose` calls with hints for errors
+│   └── ports.py             # Check of the host ports
 ├── tests/                   # Tests
 ├── pyproject.toml           # Poetry dependencies
 ├── Dockerfile               # Multi-stage build
 ├── docker-compose.yml       # Local deployment
 ├── .env.example             # Environment template
-└── logs/                    # Application logs (logs/docker/ - Docker mode; local mode: see "Run Modes and Ports")
+└── logs/                    # Application logs (logs/local/ - local mode, logs/docker/ - Docker mode)
 ```
 
 ## 📄 License

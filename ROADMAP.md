@@ -74,7 +74,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   `DOCKER_*` в локальном `.env` пользователя не добавлялись (работают значения по умолчанию). Локальный launcher пока
   по-прежнему пишет логи в `logs/` и ждёт Redis на 6379 (`logs/local/` и запуск `redis-local` - в 5.2).
 
-- [ ] 5.2 Локальный launcher (`src/launcher/local_run.py`, команда `book-scraper-local`).
+- [x] 5.2 Локальный launcher (`src/launcher/local_run.py`, команда `book-scraper-local`).
   Исходные задачи: упростить launcher, убрать `docker compose stop` из `cleanup` (вызывается трижды), убрать хардкод
   `Scripts/python.exe`, единая точка входа через `[project.scripts]`. Из 3.5 (архив этапа 3): в `launcher.py` добавлена
   `wait_for_cache_drain` (ожидание перед остановкой сервисов, пока Beat сохранит остатки кэша); сохранить её при
@@ -114,6 +114,33 @@ PostgreSQL) с тремя рабочими способами запуска: л
   `src/launcher/local_run.py`; заранее: Docker Desktop, локальный PostgreSQL 5432, `poetry install`, Chromium для
   Playwright, заполненный `.env`). Обновить README (Exit Codes: фраза «передача кода запланирована»), CLAUDE.md
   (launcher, Redis через compose вместо `docker run`).
+  **Результат:** `book_scraper/launcher.py` перенесён `git mv` в пакет `src/launcher/` и переписан: `local_run.py`
+  (`LocalServices` - контекстный менеджер, `ServiceError`, `run_migrations`, `run_scraper`, `main() -> int`),
+  `redis_tools.py` (`ping_redis`, `wait_for_cache_drain` с параметрами), `compose.py` (`docker_available`,
+  `compose_up`, `compose_stop`, `explain_compose_error`: вывод compose показывается по мере появления, подсказки для
+  занятого имени контейнера, занятого порта и остановленного Docker), `ports.py` (`is_port_in_use`);
+  `book_scraper/exit_codes.py` (`EXIT_OK/FAILED/PARTIAL` перенесены из `cli.py`, новый `EXIT_INTERRUPTED = 130`);
+  `pyproject.toml` - пакет `launcher` в `packages`, скрипт `launcher.local_run:main` (после изменения нужен повторный
+  `poetry install`). Удалены `cleanup`, `docker compose stop` всех контейнеров, `PYTHON_EXE_PATH`, три функции
+  запуска сервисов, `check_redis`/`print_status` по индексам, `mkdir` при импорте; логи пишутся в `logs/local/`;
+  Beat и Flower обязательны; SIGTERM превращается в `KeyboardInterrupt`; во время остановки Ctrl+C игнорируется;
+  процессы останавливаются в порядке, обратном запуску; `sys.stdout` переводится в построчную буферизацию (иначе при
+  выводе в канал, например в консоль IDE, порядок сообщений launcher'а и дочерних процессов путался). Вывод - `print`,
+  английский, без эмодзи и U+FE0F (launcher и баннер Docker в `cli.py`). Попутно: `cli.py` пишет в лог порт Flower
+  по режиму (5555 локально, `DOCKER_FLOWER_PORT` в контейнере) вместо зашитого 5555; `DockerSettings` читает пустое
+  `DOCKER_*=` из `.env` как «значение по умолчанию» (`env_ignore_empty`: в `.env.example` теперь пустые значения).
+  Тесты: `tests/test_launcher.py` переписан (заглушки `Popen`: порядок и параметры запуска, Redis уже работает /
+  поднимается контейнер / нет Docker / сбой контейнера, занятый порт Flower, сбой миграций, сервис упал при старте,
+  обратный порядок и однократность остановки, остановка при исключении и `KeyboardInterrupt`, `kill` после тайм-аута,
+  игнор SIGINT при остановке, коды 0/1/2/130, SIGTERM) и новый `tests/test_launcher_tools.py` (порты на настоящем
+  сокете, `compose`, `redis_tools`): 97 тестов, pylint 10/10, mypy чисто. README (Local Mode: шаги launcher'а, команды,
+  «что запускать», Exit Codes, структура, таблица портов) и CLAUDE.md обновлены. Проверено вживую (`book-scraper-local`,
+  Redis-контейнера не было, листинг из 20 книг на books.toscrape.com): `redis-local` поднят и остановлен, миграции,
+  worker, Beat, Flower, скрейпер (20 из 20 разобраны и записаны), код 0, процессов Celery и Chromium после остановки
+  нет, логи в `logs/local/`; с уже работающим `redis-local` launcher его использует и не останавливает; с занятым
+  портом 5555 сразу выходит с кодом 1 и сообщением, ничего не запустив. Не проверено вживую: Ctrl+C (покрыт тестами),
+  нет Docker, остановленный Docker Desktop, сбой миграций (покрыты тестами).
+  Замечание: Dockerfile содержит устаревшие комментарии с `docker run ... book-scraper-local` - в 5.4.
 
 - [ ] 5.3 Docker launcher (`src/launcher/docker_run.py`, команда `book-scraper-docker`).
   Разбор: `docker compose up --abort-on-container-exit --exit-code-from scraper` одним вызовом не подходит: одноразовая

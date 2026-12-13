@@ -15,7 +15,8 @@ from typing import Any, cast
 from celery import states
 from celery.result import AsyncResult
 
-from book_scraper.config import TASK_RETRY_DELAY, logging_settings, scraper_settings
+from book_scraper.config import TASK_RETRY_DELAY, docker_settings, flower_settings, logging_settings, scraper_settings
+from book_scraper.exit_codes import EXIT_FAILED, EXIT_OK, EXIT_PARTIAL
 from book_scraper.models import (KIND_DATABASE_CONSTRAINT, KIND_DATABASE_DATA, KIND_INVALID_BOOK, KIND_INVALID_JSON,
                                  ListingResult, SkippedBook)
 from book_scraper.parsers import book_urls_parser
@@ -23,12 +24,6 @@ from book_scraper.tasks import parse_book, collect_and_save
 from book_scraper.celery_app import app
 
 logger = logging.getLogger(__name__)
-
-# Exit codes of the scraper
-# Коды возврата скрейпера
-EXIT_OK = 0  # everything is parsed and saved / всё разобрано и сохранено
-EXIT_FAILED = 1  # fatal: no URLs, nothing parsed or the database write failed / фатально
-EXIT_PARTIAL = 2  # parsed books are saved, but some books or listings were skipped / частично
 
 # Wording of the kinds of reasons why a book was skipped while saving (see models.SkippedBook)
 # Формулировки видов причин, по которым книга пропущена при сохранении (см. models.SkippedBook)
@@ -430,14 +425,18 @@ def main() -> int:
     code, reasons = evaluate_run(listings, parsing, saved)
     log_run_result(code, reasons, parsing)
 
-    logger.info('Monitoring tasks via Flower: http://localhost:5555')
+    # Flower is published on a different host port in the Docker mode (see "Run Modes and Ports" in the README)
+    # В Docker-режиме Flower опубликован на другом порту хоста (см. «Run Modes and Ports» в README)
+    in_docker = Path('/.dockerenv').exists()
+    logger.info('Monitoring tasks via Flower: http://localhost:%s',
+                docker_settings.flower_port if in_docker else flower_settings.port)
 
-    if Path('/.dockerenv').exists():
+    if in_docker:
         print('\n' + '=' * 70)
         if code == EXIT_OK:
-            print('✅ SCRAPING DEMONSTRATION COMPLETE')
+            print('SCRAPING DEMONSTRATION COMPLETE')
         else:
-            print(f'⚠️ SCRAPING FINISHED WITH PROBLEMS (exit code {code}), see the log above')
+            print(f'SCRAPING FINISHED WITH PROBLEMS (exit code {code}), see the log above')
         print('=' * 70)
         print('\nTo stop all services, run from your host:')
         print('  docker-compose down')
