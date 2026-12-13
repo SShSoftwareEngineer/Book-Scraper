@@ -20,10 +20,14 @@ dependencies = [
 
 [project.scripts]
 book-scraper = "book_scraper.cli:main"
-book-scraper-local = "book_scraper.launcher:main"
+book-scraper-local = "launcher.local_run:main"
+book-scraper-docker = "launcher.docker_run:main"
 
 [tool.poetry]
-packages = [{ include = "book_scraper", from = "src" }]
+packages = [
+    { include = "book_scraper", from = "src" },
+    { include = "launcher", from = "src" },
+]
 
 [dependency-groups]
 dev = [

@@ -1,6 +1,22 @@
-# Python 3.14 + Celery + Redis + Flower + PostgreSQL
+# Docker mode of Book Scraper: Redis + PostgreSQL + migrations + Celery worker + Beat + Flower + scraper
+# Docker-режим Book Scraper: Redis + PostgreSQL + миграции + Celery worker + Beat + Flower + скрейпер
+#
+# Order of work / Порядок работы:
+#   1. redis and postgres start and become healthy / redis и postgres стартуют и становятся healthy
+#   2. migrate (one-shot) applies the database migrations and exits / migrate (одноразовый) применяет миграции и выходит
+#   3. celery_worker and celery_beat start after migrate; flower after the worker / celery_worker и celery_beat
+#      стартуют после migrate; flower - после worker
+#   4. scraper (one-shot) starts when the worker is healthy, scrapes once and exits / scraper (одноразовый) стартует,
+#      когда worker healthy, один раз скрейпит и выходит
+#
+# The containers run the code of the image (the project folder is NOT mounted), so after a change of the code rebuild:
+# `docker compose up -d --build` (`book-scraper-docker` does it). Only ./logs/docker is mounted (logs).
+# Контейнеры запускают код образа (папка проекта НЕ монтируется), поэтому после правки кода пересоберите образы:
+# `docker compose up -d --build` (`book-scraper-docker` делает это сам). Монтируется только ./logs/docker (логи).
 
-# Common security settings for services
+# Common security settings for services (the root filesystem is read-only, only tmpfs and mounted folders are writable)
+# Общие настройки безопасности сервисов (корневая файловая система только для чтения, пишутся только tmpfs и
+# смонтированные папки)
 x-common-security: &common-security
   read_only: true
   tmpfs:
@@ -39,12 +55,13 @@ x-redis-db-env: &redis-db-env
   <<: [ *redis-env, *db-env ]
 
 services:
-  # Redis - message broker and cache
+  # Redis - message broker and cache of the Docker mode (host port DOCKER_REDIS_PORT, 6380 by default)
+  # Redis - брокер сообщений и кэш Docker-режима (порт хоста DOCKER_REDIS_PORT, по умолчанию 6380)
   redis:
     image: redis:8-alpine
     container_name: redis-book-scraper
     ports:
-      - "${REDIS_PORT}:6379"
+      - "${DOCKER_REDIS_PORT:-6380}:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -55,7 +72,31 @@ services:
     networks:
       - book-scraper-network
 
-  # PostgreSQL - main database
+  # Redis of the local mode (book-scraper-local): only Redis runs in Docker, everything else runs on the host.
+  # It is a separate instance from `redis`, so the two modes never share a broker (the Docker worker cannot take the
+  # tasks of a local run). Host port REDIS_PORT (6379 by default). No volume: the data is needed only while a run
+  # lasts (the cache and the task results live 3600 s); to reset it, remove the container.
+  # Redis локального режима (book-scraper-local): в Docker работает только Redis, всё остальное - на хосте.
+  # Это отдельный экземпляр от `redis`, поэтому режимы не делят брокер (worker Docker не заберёт задачи локального
+  # запуска). Порт хоста REDIS_PORT (по умолчанию 6379). Без тома: данные нужны только на время запуска (кэш и
+  # результаты задач живут 3600 с); для сброса достаточно удалить контейнер.
+  # Start: docker compose up -d --wait redis-local (a service of a profile starts when it is named explicitly)
+  redis-local:
+    image: redis:8-alpine
+    container_name: redis-local-book-scraper
+    profiles: [ "local" ]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - book-scraper-network
+
+  # PostgreSQL - main database (host port DOCKER_DB_PORT, 5433 by default)
+  # PostgreSQL - основная база данных (порт хоста DOCKER_DB_PORT, по умолчанию 5433)
   postgres:
     image: postgres:17-alpine
     container_name: postgres-book-scraper
@@ -64,7 +105,7 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
     ports:
-      - "5433:5432"
+      - "${DOCKER_DB_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -76,12 +117,14 @@ services:
       - book-scraper-network
 
   # Database migrations (Alembic): a one-shot job, worker, beat and scraper start only after it has finished OK
+  # (it uses the image of the Beat: the same `runtime-base` target, no browser)
   # Миграции БД (Alembic): одноразовое задание, worker, beat и scraper стартуют только после его успешного завершения
+  # (использует образ Beat: та же цель `runtime-base`, без браузера)
   migrate:
     <<: *common-security
     build:
       context: .
-      target: runtime-base   # Хром НЕ нужен, образ тот же, что у beat
+      target: runtime-base
     image: ${REGISTRY}/${IMAGE_NAME}:celery-beat
     container_name: migrate-book-scraper
     command: alembic upgrade head
@@ -92,22 +135,21 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-    volumes:
-      - .:/app
-      - /app/.venv
     networks:
       - book-scraper-network
     restart: "no"
 
-  # Celery Worker
+  # Celery Worker (runs the parsing tasks in Chromium: the `runtime-heavy` target, about 1 GB)
+  # Celery Worker (выполняет задачи парсинга в Chromium: цель `runtime-heavy`, около 1 ГБ)
+  # To run several workers (`docker compose up -d --scale celery_worker=3`) remove `container_name`: container names
+  # must be unique. / Чтобы запустить несколько workers (`docker compose up -d --scale celery_worker=3`), уберите
+  # `container_name`: имена контейнеров должны быть уникальными.
   celery_worker:
     <<: *common-security
     build:
       context: .
-      target: runtime-heavy  # Нужен Хром (будет весить 2 ГБ)
+      target: runtime-heavy
     image: ${REGISTRY}/${IMAGE_NAME}:celery-worker
-    #    Для запуска нескольких workers надо использовать команду `docker-compose up --scale celery_worker=3
-    #    и закомментировать container_name, чтобы не было конфликта имен контейнеров.
     container_name: celery-worker-book-scraper
     command: celery -A book_scraper.celery_app worker --loglevel=${LOG_LEVEL_WORKER} --concurrency=${WORKER_COUNT} --pool=threads --logfile=/app/logs/worker.log
     env_file:
@@ -115,6 +157,14 @@ services:
     environment:
       <<: *redis-db-env
       LOG_LEVEL_WORKER: ${LOG_LEVEL_WORKER}
+    # The worker answers a Celery `ping`: then it is ready to take tasks (the scraper waits for it)
+    # Worker отвечает на Celery `ping`: значит, он готов брать задачи (scraper ждёт именно этого)
+    healthcheck:
+      test: [ "CMD-SHELL", "celery -A book_scraper.celery_app inspect ping -d celery@$$HOSTNAME" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
     depends_on:
       redis:
         condition: service_healthy
@@ -123,19 +173,18 @@ services:
       migrate:
         condition: service_completed_successfully
     volumes:
-      - ./logs:/app/logs
-      - .:/app
-      - /app/.venv
+      - ./logs/docker:/app/logs
     networks:
       - book-scraper-network
     restart: unless-stopped
 
-  # Celery Beat - periodic tasks
+  # Celery Beat - periodic tasks (the safety net that saves the books left in the cache); no browser
+  # Celery Beat - периодические задачи (страховка, сохраняющая книги, оставшиеся в кэше); без браузера
   celery_beat:
     <<: *common-security
     build:
       context: .
-      target: runtime-base   # Хром НЕ нужен (будет весить ~250 МБ!)
+      target: runtime-base
     image: ${REGISTRY}/${IMAGE_NAME}:celery-beat
     container_name: celery-beat-book-scraper
     command: celery -A book_scraper.celery_app beat --loglevel=${LOG_LEVEL_BEAT} --logfile=/app/logs/beat.log -s /tmp/celerybeat-schedule
@@ -152,19 +201,18 @@ services:
       migrate:
         condition: service_completed_successfully
     volumes:
-      - ./logs:/app/logs
-      - .:/app
-      - /app/.venv
+      - ./logs/docker:/app/logs
     networks:
       - book-scraper-network
     restart: unless-stopped
 
-  # Flower - monitoring UI
+  # Flower - monitoring UI (host port DOCKER_FLOWER_PORT, 5556 by default); it logs to the console only
+  # Flower - интерфейс мониторинга (порт хоста DOCKER_FLOWER_PORT, по умолчанию 5556); пишет только в консоль
   flower:
     <<: *common-security
     build:
       context: .
-      target: runtime-base   # Хром НЕ нужен (будет весить ~250 МБ!)
+      target: runtime-base
     image: ${REGISTRY}/${IMAGE_NAME}:flower
     container_name: flower-book-scraper
     command: celery -A book_scraper.celery_app flower --port=5555 --loglevel=${LOG_LEVEL_FLOWER}
@@ -179,19 +227,20 @@ services:
       celery_worker:
         condition: service_started
     ports:
-      - "${FLOWER_PORT}:5555"
-    volumes:
-      - ./logs:/app/logs
+      - "${DOCKER_FLOWER_PORT:-5556}:5555"
     networks:
       - book-scraper-network
     restart: unless-stopped
 
-  # Main Scraper (runs once on demand)
-  # Uncomment to run automatically on startup
+  # Main Scraper: a one-shot job, it starts together with the stack (when the worker is healthy), runs once and exits;
+  # its exit code is the result of the run (0 / 1 / 2, see "Exit Codes" in the README)
+  # Основной скрейпер: одноразовое задание, стартует вместе со стеком (когда worker healthy), один раз работает и
+  # завершается; его код возврата - результат запуска (0 / 1 / 2, см. «Exit Codes» в README)
   scraper:
+    <<: *common-security
     build:
       context: .
-      target: runtime-heavy  # Нужен Хром (будет весить 2 ГБ)
+      target: runtime-heavy
     image: ${REGISTRY}/${IMAGE_NAME}:scraper
     container_name: book-scraper-main
     command: book-scraper --loglevel=${LOG_LEVEL_SCRAPER} --logfile=/app/logs/scraper.log
@@ -199,9 +248,8 @@ services:
       - .env
     environment:
       <<: *redis-db-env
-      #         main settings
+      # main settings / основные настройки
       BASE_URL: ${BASE_URL}
-      #      SCRAPER_DELAY: ${SCRAPER_DELAY}
       MAX_RETRIES: ${MAX_RETRIES}
       MAX_PAGE_PER_CATEGORY: ${MAX_PAGE_PER_CATEGORY}
       CRAWL_MODE: ${CRAWL_MODE:-listing}
@@ -209,6 +257,10 @@ services:
       BATCH_SIZE: ${BATCH_SIZE}
       COLLECT_INTERVAL: ${COLLECT_INTERVAL}
       LOG_LEVEL_SCRAPER: ${LOG_LEVEL_SCRAPER}
+    # Without a worker nobody would take the tasks and the scraper would wait for TASK_WAIT_TIMEOUT; this way
+    # `up` fails at once if the worker does not start
+    # Без worker'а задачи никто не заберёт, и скрейпер ждал бы TASK_WAIT_TIMEOUT; так `up` сразу падает, если worker
+    # не запустился
     depends_on:
       redis:
         condition: service_healthy
@@ -216,12 +268,13 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
+      celery_worker:
+        condition: service_healthy
     volumes:
-      - ./logs:/app/logs
-      - .:/app
-      - /app/.venv
+      - ./logs/docker:/app/logs
     networks:
       - book-scraper-network
+    restart: "no"
 
 volumes:
   redis_data:

@@ -21,19 +21,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
 - Этап 2. Парсер: корректность и тестируемость - `docs/archive/stage-2-parser.md`.
 - Этап 3. Celery-задачи и надёжность - `docs/archive/stage-3-celery-reliability.md`.
 - Этап 4. База данных и Alembic - `docs/archive/stage-4-alembic.md`.
-
-## Этап 5. Три режима запуска
-
-- [ ] 5.1 Локально: упростить launcher, убрать `docker compose stop` из `cleanup` (вызывается трижды), убрать
-  хардкод `Scripts/python.exe`, единая точка входа через `[project.scripts]`. Из 3.5 (архив этапа 3): в `launcher.py` добавлена
-  `wait_for_cache_drain` (ожидание перед остановкой сервисов, пока Beat сохранит остатки кэша); сохранить её при
-  упрощении `launcher`. Из 3.6 (архив этапа 3): `launcher` только показывает код скрейпера в баннере; передать его наружу
-  (`sys.exit(exit_code)`), переделав `cleanup` (вызывается трижды и всегда выходит с 0).
-
-- [ ] 5.2 Docker: убрать `.:/app` из production-сервисов, привести в порядок `read_only`/права на логи, применить
-  `common-security` к scraper, healthcheck воркера, почистить устаревшие комментарии в compose.
-
-- [ ] 5.3 Проверить, что оба режима действительно работают end-to-end на живом сайте.
+- Этап 5. Три режима запуска - `docs/archive/stage-5-run-modes.md`.
 
 ## Этап 6. Тесты
 

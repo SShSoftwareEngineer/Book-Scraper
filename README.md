@@ -65,7 +65,39 @@ Professional-grade data extraction system demonstrating ETL principles, async pr
 
 ## 🚀 Quick Start
 
-### Local Development (Poetry)
+### Local Mode (Poetry)
+
+Only Redis runs in Docker; PostgreSQL, the Celery services and the scraper run on the host.
+
+**Before the first run:** Docker Desktop (for Redis only), PostgreSQL on the host (`DB_*` in `.env`, port 5432 by
+default), `poetry install`, `poetry run playwright install chromium`, a filled `.env` (`cp .env.example .env`).
+
+**Run everything with the launcher** (from the project root):
+
+```bash
+poetry run book-scraper-local
+# the same without the console script (the file is src/launcher/local_run.py):
+poetry run python -m launcher.local_run
+```
+
+The launcher does these steps and stops what it started at the end, also on Ctrl+C or an error:
+
+1. Checks that the Flower port (`FLOWER_PORT`, 5555) is free.
+2. Checks Redis on `REDIS_HOST:REDIS_PORT`. If it answers, uses it as it is (the launcher does not stop it); if not,
+   starts the `redis-local` container (`docker compose up -d --wait redis-local`).
+3. Applies the database migrations (`alembic upgrade head`), which also proves that PostgreSQL is reachable.
+4. Starts the Celery worker, Celery Beat and Flower (all three are required; logs of the worker and Beat are in
+   `logs/local/`, Flower prints to the console).
+5. Runs the scraper (`python -m book_scraper`; its log level and settings come from `.env`).
+6. Waits until the books left in the cache are saved (up to `COLLECT_INTERVAL` + 15 s, no wait when the cache is
+   empty).
+7. Stops Flower, Beat and the worker, then the `redis-local` container if the launcher started it.
+
+The exit code of the launcher is the exit code of the scraper (`0`, `1`, `2`, see "Exit Codes"); `1` is also
+returned when a service could not be started (Flower port taken, no Docker, migrations failed), and `130` when the run
+was interrupted with Ctrl+C.
+
+**Run the parts yourself** (for debugging):
 
 ```bash
 # Install dependencies
@@ -74,8 +106,8 @@ poetry install
 # Copy environment file
 cp .env.example .env
 
-# Start Redis in Docker
-docker run -d -p 6379:6379 --name redis-book-scraper redis:8-alpine
+# Start Redis of the local mode in Docker (the only container of this mode; port 6379)
+docker compose up -d --wait redis-local
 
 # Terminal 1: Celery Worker
 poetry run celery -A book_scraper.celery_app worker --loglevel=INFO --pool=threads
@@ -90,21 +122,103 @@ poetry run flower -A book_scraper.celery_app --port=5555
 poetry run book-scraper
 ```
 
-### Docker Compose (Full Stack)
+### Docker Mode (Docker Compose, full stack)
+
+Everything runs in containers: Redis, PostgreSQL, the database migrations (the one-shot `migrate` service), the Celery
+worker, Celery Beat, Flower and the scraper (the one-shot `scraper` service).
+
+**Order of work in the stack** (set by `depends_on` in `docker-compose.yml`):
+
+1. `redis` and `postgres` start and become healthy.
+2. `migrate` applies the database migrations (`alembic upgrade head`) and exits. If it fails, nothing after it starts.
+3. `celery_worker` and `celery_beat` start after `migrate`, `flower` after the worker.
+4. `scraper` starts when the worker is **healthy** (it answers a Celery `ping`), scrapes once and exits. If the worker
+   does not start, `docker compose up` fails at once instead of the scraper waiting for tasks nobody takes.
+
+**The containers run the code of the image.** The project folder is not mounted, so after a change of the code (or of
+the dependencies) the images must be rebuilt: the launcher always runs `docker compose up -d --build`, without the
+launcher use the same command (plain `docker compose up -d` would start the old image). The images are the same as the
+ones CI builds. Only `./logs/docker` is mounted into the containers (the logs); the rest of the container filesystem is
+read-only. The images are built in an order that keeps the cache: dependencies -> Chromium -> code, so a change of the
+code does not download Chromium again; see "Docker Image Layout" below for the sizes.
+
+**Before the first run:** Docker Desktop and a filled `.env` (`cp .env.example .env`; compose needs `REGISTRY`,
+`IMAGE_NAME` and the `DB_*`, `REDIS_*_DB`, `LOG_LEVEL_*` values). Poetry is needed only for the launcher command
+(`poetry install`); the first start builds the images, which can take a few minutes.
+
+**Run everything with the launcher** (from the project root):
 
 ```bash
-# Start all services
-docker compose up -d
-
-# Check services
-docker compose ps
-
-# View Flower UI
-open http://localhost:5555
-
-# Stop everything
-docker compose down
+poetry run book-scraper-docker
+# the same without the console script (the file is src/launcher/docker_run.py):
+poetry run python -m launcher.docker_run
 ```
+
+The launcher does these steps and stops what it started at the end, also on Ctrl+C or an error:
+
+1. Checks that Docker is available and that the host ports of the services that are not running yet are free
+   (`DOCKER_REDIS_PORT` 6380, `DOCKER_DB_PORT` 5433, `DOCKER_FLOWER_PORT` 5556).
+2. Creates the `logs/docker/` folder (as your user: on Linux Docker would create it as root, and the containers, which
+   run as a non-root user, could not write the logs), removes the old finished `scraper` container (a new one shows
+   fresh logs and its own exit code) and starts the whole stack with `docker compose up -d --build` (compose prints the
+   progress; the first start builds the images, a start after a change of the code rebuilds only the code layers).
+   The order of the services is described above. If `migrate` fails, the launcher prints a hint (`docker compose logs
+   migrate`), stops what it started and exits with `1`; the same for an unhealthy worker (`docker compose logs
+   celery_worker`).
+3. Shows the logs of the `scraper` service until its container exits (the other services log to `logs/docker/`).
+4. Takes the exit code of the `scraper` container.
+5. Waits until the books left in the cache are saved (up to `COLLECT_INTERVAL` + 15 s, Redis is read on the host port
+   `DOCKER_REDIS_PORT`; no wait when the cache is empty).
+6. Stops the services that were not running before the launcher (`docker compose stop`: the containers and the volumes
+   stay, so the next start is fast). To remove the containers, use Docker Desktop or `docker compose down`.
+
+The exit code of the launcher is the exit code of the scraper (`0`, `1`, `2`, see "Exit Codes"); `1` is also
+returned when the stack could not be started (no Docker, a port or a container name is taken, migrations failed), and
+`130` when the run was interrupted with Ctrl+C.
+
+**Run it without the launcher:**
+
+```bash
+# Create the logs folder yourself (as your user; on Linux Docker would create it as root and the containers could not
+# write into it), then start all services (the scraper starts together with them and runs once)
+mkdir -p logs/docker
+docker compose up -d --build
+
+# Check services, follow the scraper
+docker compose ps
+docker compose logs -f scraper
+
+# Flower UI (the Docker mode uses its own host ports, see the table below)
+open http://localhost:5556
+
+# Stop everything (the data stays in the volumes)
+docker compose stop
+
+# Optional, once after updating from a version that mounted the project folder: remove the unused anonymous volumes
+docker volume prune
+```
+
+**CI/CD:** there are no manual steps. The GitHub Actions pipeline (`.github/workflows/ci-cd.yaml`) runs the linters and
+the tests, then builds and publishes the four images; it does not use the launchers.
+
+### Run Modes and Ports
+
+The local mode and the Docker mode are separated: each has its own Redis, PostgreSQL, Flower and log folder, so
+a Docker worker never takes the tasks of a local run and the two modes can run at the same time.
+
+| | Local mode | Docker mode |
+|---|---|---|
+| What runs in Docker | only Redis (`redis-local` service, profile `local`) | everything: Redis, PostgreSQL, migrations, worker, Beat, Flower, scraper |
+| What runs on the host | PostgreSQL, worker, Beat, Flower, scraper | nothing |
+| Redis (host port) | `6379` (`REDIS_PORT`) | `6380` (`DOCKER_REDIS_PORT`) |
+| PostgreSQL (host port) | `5432` (`DB_PORT`, installed on the host) | `5433` (`DOCKER_DB_PORT`) |
+| Flower (host port) | `5555` (`FLOWER_PORT`) | `5556` (`DOCKER_FLOWER_PORT`) |
+| Logs | `logs/local/` | `logs/docker/` |
+
+Inside the Docker network the containers always use the standard ports (`redis:6379`, `postgres:5432`, Flower
+`5555`); the `DOCKER_*` variables change only the ports published on the host and are optional (the defaults are
+shown). `redis-local` has no volume: its data (cache and task results live 3600 s) is needed only while a run lasts,
+to reset it remove the container.
 
 ## 📊 How It Works
 
@@ -128,7 +242,7 @@ docker compose down
    - Celery Beat runs the same task every `COLLECT_INTERVAL` seconds (60 by default) as a **safety net**: it saves the
      books left in the cache, e.g. after a crashed scraper. A tick that has not started within the interval is
      dropped (`expires`), so ticks do not pile up behind the parsing tasks. It works where the worker and Beat run
-     all the time (Docker); the local launcher waits for the cache to drain before stopping the services
+     all the time (Docker); the launchers wait for the cache to drain before stopping the services
    - Writes to PostgreSQL with conflict handling (`ON CONFLICT (url) DO NOTHING`); the log shows how many books were
      really inserted and how many were already in the database
    - Cleanup from Redis cache
@@ -138,7 +252,8 @@ docker compose down
 
 ### Flower Web UI
 ```
-http://localhost:5555
+http://localhost:5555    # local mode
+http://localhost:5556    # Docker mode
 ```
 - Real-time task status
 - Worker availability
@@ -154,19 +269,30 @@ docker exec postgres-book-scraper psql -U postgres -d book_scraper
 SELECT COUNT(*) FROM books;
 ```
 
-## 🐳 Docker Multi-Stage Optimization
+## 🐳 Docker Image Layout
 
-```dockerfile
-Stage 1: Builder
-         Creates .venv (150MB)
-Stage 2: Base Runtime
-         Adds app code (250MB)
-Stage 3: Heavy
-         Adds Playwright (2GB)
+```
+builder       Poetry installs the dependencies and the project into /app/.venv
+system-base   non-root user + the venv (COPY --chown, no code yet)
+browser       system-base + Chromium headless shell + its system libraries (no code)
+runtime-base  system-base + the code            -> migrate, Celery Beat, Flower     (496 MB)
+runtime-heavy browser + the code                -> Celery Worker, Scraper          (1.37 GB)
 ```
 
-- **Celery Beat/Flower** use Stage 2 (250MB each)
-- **Celery Worker/Scraper** use Stage 3 (2GB, includes Chromium)
+- **Cache order: dependencies -> Chromium -> code.** The code is copied last (only `src`, `alembic.ini` and
+  `migrations`, not the whole project folder), so a change of the code rebuilds just the code layers (a few seconds) and
+  never downloads Chromium again. A change of `pyproject.toml` / `poetry.lock` rebuilds the dependencies and everything
+  after them.
+- **Owners are set with `COPY --chown`, not with `chown -R` after the copy.** `chown -R` writes every file again into a
+  new layer: it duplicated the venv (+216 MB) and Chromium (+1 GB), which made the images 780 MB and 2.25 GB instead of
+  496 MB and 1.37 GB. Keep this in mind when you change the Dockerfile.
+- **Only the headless shell of Chromium is installed** (`playwright install --only-shell`): the scraper starts the
+  browser with `headless=True`, which uses it; the full Chromium (about 390 MB) would stay unused.
+- The Playwright Python package (about 134 MB, it bundles the Node driver) is also in the Beat and Flower images because
+  all services share one venv; splitting it would need a second venv, which is not worth it for the size.
+- `docker-compose.yml` runs the images as they are (no mount of the project folder), so they are the same as the ones CI
+  builds from this Dockerfile. `docker images` shows the size of an image; the four tags share the layers (Beat, Flower
+  and `migrate` are one image under different tags).
 
 ## 🔧 Key Design Decisions
 
@@ -348,8 +474,10 @@ says the same in words (`Run result: OK / PARTIAL / FAILED` with the reasons).
 
 A fatal problem (`1`) wins over a partial one (`2`). The decision logic is `cli.evaluate_run`. When the scraper runs
 in Docker, the completion banner is printed only for code `0`; otherwise a line about the problems is printed instead.
-The local launcher shows the code in its final banner; passing it on as the launcher's own exit code is planned
-(ROADMAP 5.1). A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
+The launchers (`book-scraper-local`, `book-scraper-docker`) exit with the code of the scraper; a launcher returns `1`
+when a service could not be started (a port taken, Docker or Redis not available, migrations failed) and `130` when it
+was interrupted with Ctrl+C (the convention 128 + SIGINT: "stopped by the user", not a failure). The constants are in
+`book_scraper/exit_codes.py`. A database write error makes `bulk_save_to_db` fail (the task is shown as `FAILURE` in Flower with the
 reason) instead of returning a result, so the scraper can see it (see "Database Write Errors").
 
 ## 📝 Project Structure
@@ -358,18 +486,25 @@ reason) instead of returning a result, so the scraper can see it (see "Database 
 book-scraper/
 ├── src/book_scraper/
 │   ├── cli.py               # Scraper entry point (book-scraper)
-│   ├── launcher.py          # Local launcher (book-scraper-local)
+│   ├── exit_codes.py        # Exit codes of the scraper and of the launchers
 │   ├── celery_app.py        # Celery configuration
 │   ├── tasks.py             # Celery task definitions
 │   ├── parsers.py           # Book parsing logic (async), HTTP status classification
 │   ├── exceptions.py        # Permanent / temporary scraping errors
 │   └── config.py            # Pydantic settings
+├── src/launcher/            # Launchers of the run modes
+│   ├── local_run.py         # Local mode (book-scraper-local)
+│   ├── docker_run.py        # Docker mode (book-scraper-docker)
+│   ├── runner.py            # What both launchers share: stop of what was started, console, result banner
+│   ├── redis_tools.py       # Redis check, waiting until the cache is empty
+│   ├── compose.py           # `docker compose` calls with hints for errors
+│   └── ports.py             # Check of the host ports
 ├── tests/                   # Tests
 ├── pyproject.toml           # Poetry dependencies
-├── Dockerfile               # Multi-stage build
-├── docker-compose.yml       # Local deployment
+├── Dockerfile               # Multi-stage build (the image contains the code, no project folder mount)
+├── docker-compose.yml       # Docker mode stack (services, order of start, healthchecks)
 ├── .env.example             # Environment template
-└── logs/                    # Application logs
+└── logs/                    # Application logs (logs/local/ - local mode, logs/docker/ - Docker mode)
 ```
 
 ## 📄 License
