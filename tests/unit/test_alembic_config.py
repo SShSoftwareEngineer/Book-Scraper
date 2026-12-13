@@ -4,7 +4,7 @@ Checks of the Alembic configuration files that cannot be seen in code review.
 
 from pathlib import Path
 
-ALEMBIC_INI = Path(__file__).resolve().parent.parent / 'alembic.ini'
+ALEMBIC_INI = Path(__file__).resolve().parents[2] / 'alembic.ini'
 
 
 def test_alembic_ini_is_ascii_only():

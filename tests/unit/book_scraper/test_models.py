@@ -11,34 +11,8 @@ from pydantic import ValidationError
 
 from book_scraper import models
 from book_scraper.models import (KIND_INVALID_BOOK, KIND_INVALID_JSON, PRODUCT_INFO_KEYS, Book, explain_invalid_book,
-                                 parse_count, parse_product_info)
+                                 parse_available, parse_count, parse_price, parse_product_info, parse_rating)
 from book_scraper.parsers import build_book
-
-INFO = {
-    'UPC': 'a897fe39b1053632',
-    'Product Type': 'Books',
-    'Price (excl. tax)': '£51.77',
-    'Price (incl. tax)': '£51.77',
-    'Tax': '£0.00',
-    'Availability': 'In stock (22 available)',
-    'Number of reviews': '0',
-}
-
-
-def make_raw(**changes):
-    """ Raw values as `fetch_book_raw` returns them; `changes` replace fields. """
-    raw = {
-        'title': 'A Light in the Attic',
-        'price': '£51.77',
-        'rating_class': 'star-rating Three',
-        'image_src': '../../media/cache/fe/72/image.jpg',
-        'description': 'Text',
-        'product_info': dict(INFO),
-        'category': 'Poetry',
-    }
-    raw.update(changes)
-    return raw
-
 
 def test_parse_count_accepts_plain_integers():
     """ Test that a count is converted and surrounding whitespace is ignored. """
@@ -53,9 +27,9 @@ def test_parse_count_rejects_other_formats(text):
         parse_count(text)
 
 
-def test_parse_product_info_converts_every_row():
+def test_parse_product_info_converts_every_row(product_info):
     """ Test that all rows of the table become typed fields and nothing is left in extra_info. """
-    info = parse_product_info(INFO)
+    info = parse_product_info(product_info)
 
     assert info.upc == 'a897fe39b1053632'
     assert info.product_type == 'Books'
@@ -68,31 +42,31 @@ def test_parse_product_info_converts_every_row():
     assert not info.extra_info
 
 
-def test_parse_product_info_keeps_unknown_rows_in_extra_info():
+def test_parse_product_info_keeps_unknown_rows_in_extra_info(product_info):
     """ Test that a new row of the site is stored unchanged instead of being lost. """
-    info = parse_product_info({**INFO, 'Publisher': 'Harper'})
+    info = parse_product_info({**product_info, 'Publisher': 'Harper'})
 
     assert info.extra_info == {'Publisher': 'Harper'}
 
 
 @pytest.mark.parametrize('key', PRODUCT_INFO_KEYS)
-def test_parse_product_info_requires_every_known_row(key):
+def test_parse_product_info_requires_every_known_row(key, product_info):
     """ Test that a missing expected row is a ValueError that names the row. """
-    info = {name: value for name, value in INFO.items() if name != key}
+    info = {name: value for name, value in product_info.items() if name != key}
 
     with pytest.raises(ValueError, match='no rows'):
         parse_product_info(info)
 
 
-def test_parse_product_info_rejects_different_currencies(monkeypatch):
+def test_parse_product_info_rejects_different_currencies(monkeypatch, product_info):
     """ Test that amounts of one table must share the currency (a second currency is added for the test). """
     monkeypatch.setitem(models.CURRENCY_BY_SYMBOL, '$', 'USD')
 
     with pytest.raises(ValueError, match='Different currencies'):
-        parse_product_info({**INFO, 'Price (incl. tax)': '£51.77', 'Tax': '$0.00'})
+        parse_product_info({**product_info, 'Price (incl. tax)': '£51.77', 'Tax': '$0.00'})
 
 
-def test_build_book_fills_fields_from_the_table():
+def test_build_book_fills_fields_from_the_table(make_raw):
     """ Test that build_book takes available and the other table rows from Product Information. """
     book = build_book(make_raw(), 'https://books.toscrape.com/catalogue/a-light-in-the-attic_1000/index.html')
 
@@ -105,7 +79,7 @@ def test_build_book_fills_fields_from_the_table():
     assert book.scraped_at.utcoffset() == UTC.utcoffset(None)  # pylint: disable=no-member
 
 
-def test_build_book_rejects_currency_that_differs_from_the_table(monkeypatch):
+def test_build_book_rejects_currency_that_differs_from_the_table(monkeypatch, make_raw):
     """ Test that the main price and the table must use one currency (a second currency is added for the test). """
     monkeypatch.setitem(models.CURRENCY_BY_SYMBOL, '$', 'USD')
 
@@ -113,7 +87,7 @@ def test_build_book_rejects_currency_that_differs_from_the_table(monkeypatch):
         build_book(make_raw(price='$51.77'), 'https://example.test/book')
 
 
-def test_book_survives_a_round_trip_through_the_cache_json():
+def test_book_survives_a_round_trip_through_the_cache_json(make_raw):
     """ Test that the JSON stored in Redis restores to an equal Book (Decimal and datetime included). """
     book = build_book(make_raw(), 'https://example.test/book')
 
@@ -142,7 +116,7 @@ def test_explain_invalid_book_lists_missing_fields_of_an_old_format():
     assert reason.startswith('missing fields: ') and 'upc' in reason and 'price' in reason
 
 
-def test_explain_invalid_book_names_the_field_with_a_wrong_value():
+def test_explain_invalid_book_names_the_field_with_a_wrong_value(make_raw):
     """ Test that a value that breaks a rule of the model is reported with the field name. """
     book = build_book(make_raw(), 'https://example.test/book').model_dump(mode='json')
     book['rating'] = 9
@@ -154,3 +128,55 @@ def test_explain_invalid_book_names_the_field_with_a_wrong_value():
 
     assert kind == KIND_INVALID_BOOK
     assert reason.startswith('rating: ')
+
+
+@pytest.mark.parametrize('text, expected', [
+    ('£51.77', (Decimal('51.77'), 'GBP')),
+    ('  £0.00  ', (Decimal('0.00'), 'GBP')),
+    ('£ 10', (Decimal('10'), 'GBP')),
+    ('£1000', (Decimal('1000'), 'GBP')),
+])
+def test_parse_price_splits_amount_and_currency(text, expected):
+    """ Test that the price text becomes an exact Decimal amount and an ISO currency code. """
+    assert parse_price(text) == expected
+
+
+@pytest.mark.parametrize('text', ['', '£', '51.77', '£1,234.50', '£-5', '£1.', 'free', '£12 GBP'])
+def test_parse_price_rejects_an_unexpected_format(text):
+    """ Test that a text that is not "<symbol><number>" is an error, not a silent zero. """
+    with pytest.raises(ValueError, match='Unexpected price format|Unknown currency'):
+        parse_price(text)
+
+
+def test_parse_price_rejects_an_unknown_currency_symbol():
+    """ Test that a symbol missing from CURRENCY_BY_SYMBOL is reported with the symbol and the text. """
+    with pytest.raises(ValueError, match="Unknown currency symbol '\\$'"):
+        parse_price('$10.00')
+
+
+@pytest.mark.parametrize('word, expected', [('One', 1), ('Two', 2), ('Three', 3), ('Four', 4), ('Five', 5),
+                                            (' Three ', 3)])
+def test_parse_rating_converts_the_word_to_a_number(word, expected):
+    """ Test the five known words (spaces around are ignored). """
+    assert parse_rating(word) == expected
+
+
+@pytest.mark.parametrize('word', ['', 'Zero', 'Six', 'three', 'star-rating', '3'])
+def test_parse_rating_rejects_an_unknown_word(word):
+    """ Test that anything but the five known words is an error (the match is case-sensitive). """
+    with pytest.raises(ValueError, match='Unknown rating'):
+        parse_rating(word)
+
+
+@pytest.mark.parametrize('text, expected', [('In stock (22 available)', 22), ('In stock (1 available)', 1),
+                                            ('In stock (0 available)', 0)])
+def test_parse_available_takes_the_number_of_copies(text, expected):
+    """ Test the number in brackets of the availability text. """
+    assert parse_available(text) == expected
+
+
+@pytest.mark.parametrize('text', ['', 'In stock', 'Out of stock', 'In stock (many available)'])
+def test_parse_available_rejects_a_text_without_a_count(text):
+    """ Test that an availability text without a number is an error. """
+    with pytest.raises(ValueError, match='Unexpected availability format'):
+        parse_available(text)

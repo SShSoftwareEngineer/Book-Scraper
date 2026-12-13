@@ -33,6 +33,8 @@ packages = [
 dev = [
     "pylint (>=4.0.0,<5.0.0)",
     "pytest (>=9.0.0,<10.0.0)",
+    "pytest-cov (>=7.0.0,<8.0.0)",
+    "testcontainers (>=4.9.0,<5.0.0)",
     "mypy (>=2.0.0,<3.0.0)",
     "types-psycopg2 (>=2.9.0,<3.0.0)",
     "celery-types (>=0.26.0,<0.27.0)",
@@ -45,6 +47,28 @@ build-backend = "poetry.core.masonry.api"
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
+# By default only the unit tests run; `pytest -m integration` runs the integration tests (the last -m wins)
+addopts = "--strict-markers -m 'not integration and not live'"
+markers = [
+    "integration: needs something outside the Python process (a real browser, Redis, PostgreSQL); set automatically for tests/integration",
+    "live: opens the real site books.toscrape.com; never part of a normal run",
+]
+
+#----- Coverage config (pytest --cov) -----
+
+[tool.coverage.run]
+source_pkgs = ["book_scraper", "launcher"]
+branch = true
+# `python -m book_scraper` is a three-line trampoline to cli.main
+omit = ["*/__main__.py"]
+
+[tool.coverage.report]
+# Measured 95.28% (unit + integration, branches on) at item 6.3; the threshold is the measured value rounded down,
+# raise it when the coverage grows. Enforced only when the tests run with --cov (the plain `pytest` has no coverage)
+fail_under = 95
+show_missing = true
+skip_empty = true
+exclude_also = ["if __name__ == .__main__.:"]
 
 #----- PyLint config -----
 
@@ -75,6 +99,9 @@ disable = ["fixme", ]
 
 [tool.mypy]
 python_version = "3.14"
+# conftest.py of tests/unit and tests/integration share a basename: resolve modules from the project root and src
+explicit_package_bases = true
+mypy_path = "src"
 exclude = [
     '^.venv/',
     '^Notes/',

@@ -1,185 +1,21 @@
 """
-Unit tests for Celery background tasks and database persistence workflows.
-This module contains test cases for validating task execution, Redis cache interaction,
-batching mechanics, and PostgreSQL database persistence in the task's module.
+Unit tests of `tasks.bulk_save_to_db`: reading of the cache, the upsert into PostgreSQL and the handling of bad books.
+The cache and the database are replaced by the stand-ins of `tests/unit/conftest.py`; the real database is covered
+by the integration tests.
+Unit-тесты `tasks.bulk_save_to_db`: чтение кэша, upsert в PostgreSQL и обработка плохих книг. Кэш и БД заменены
+заглушками из `tests/unit/conftest.py`; настоящая БД покрыта интеграционными тестами.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
-from types import SimpleNamespace
 
 import pytest
 from psycopg2 import errors as pg_errors  # pylint: disable=import-error
 
 from book_scraper import db, tasks
-from book_scraper.models import Book
-
 
 EXECUTE_VALUES = 'execute_values'
 CONNECT = 'connect'
-
-
-NOW = datetime(2026, 12, 12, 12, 0, tzinfo=UTC)
-
-
-def make_book_model(title='Book', url='https://example.test/book', scraped_at=NOW) -> Book:
-    """
-    Helper function to create a valid sample `Book`.
-
-    Args:
-        title (str, optional): The title of the book. Defaults to 'Book'.
-        url (str, optional): The URL of the book. Defaults to 'https://example.test/book'.
-        scraped_at (datetime, optional): The moment of the scrape. Defaults to `NOW`.
-    Returns:
-        Book: A valid book.
-    """
-    return Book(
-        title=title, category='Fiction', price=Decimal('10.00'), currency='GBP', rating=3, available=5,
-        image_url='https://example.test/image.jpg', description='Description', upc='abc123',
-        product_type='Books', price_excl_tax=Decimal('10.00'), price_incl_tax=Decimal('10.00'),
-        tax=Decimal('0.00'), reviews_count=0, extra_info={}, url=url, scraped_at=scraped_at,
-    )
-
-
-def make_book(title='Book', url='https://example.test/book', scraped_at=NOW) -> str:
-    """
-    Helper function to create a sample book as the JSON string that `parse_book` stores in the cache.
-
-    Returns:
-        str: JSON of a valid `Book` (arguments as in `make_book_model`).
-    """
-    return make_book_model(title, url, scraped_at).model_dump_json()
-
-
-class FakeCache:
-    """ Mock Redis cache interface for simulating key-value storage in unit tests. """
-
-    def __init__(self, values=None, keys=None):
-        """
-        Initialize FakeCache with predefined keys and values.
-
-        Args:
-            values (dict, optional): Mapping of cache keys to serialized JSON strings.
-            keys (list, optional): List of cache keys available for scanning.
-        """
-        self.values = values or {}
-        self.keys = keys or []
-        self.deleted = ()
-
-    def get(self, key):
-        """
-        Retrieve a value by key from the mock cache.
-
-        Args:
-            key (str): The cache key to look up.
-        Returns:
-            str | None: The cached value if found, otherwise None.
-        """
-        return self.values.get(key)
-
-    def delete(self, *keys):
-        """
-        Record deleted cache keys.
-
-        Args:
-            *keys: Variable length list of cache keys to delete.
-        """
-        self.deleted = keys
-
-    def scan_iter(self, match=None, count=None):
-        """
-        Iterate over mock cache keys.
-
-        Args:
-            match (str, optional): Key pattern matching parameter (ignored in mock).
-            count (int, optional): Batch size parameter for scanning (ignored in mock).
-        Returns:
-            Iterator: An iterator over the configured cache keys.
-        """
-        _ = (match, count)
-        return iter(self.keys)
-
-
-class FakeCursor:
-    """ Mock database cursor that can be used in a `with` block and answers the "known urls" query. """
-
-    def __init__(self, known_urls=()):
-        """
-        Initialize the cursor.
-
-        Args:
-            known_urls (iterable, optional): URLs the mock database already holds.
-        """
-        self.known_urls = list(known_urls)
-        self.executed = []
-
-    def __enter__(self):
-        """ Enter the `with` block. """
-        return self
-
-    def __exit__(self, *exc_info):
-        """ Leave the `with` block without hiding errors. """
-        return False
-
-    def execute(self, sql, params=None):
-        """ Record an executed statement. """
-        self.executed.append((sql, params))
-
-    def fetchall(self):
-        """ Return the known urls as database rows. """
-        return [(url,) for url in self.known_urls]
-
-
-class FakeConnection:
-    """ Mock database connection object for tracking transaction states. """
-
-    def __init__(self, known_urls=()):
-        """ Initialize FakeConnection tracking flags. """
-        self.committed = False
-        self.rolled_back = False
-        self.closed = False
-        self.fake_cursor = FakeCursor(known_urls)
-
-    def cursor(self):
-        """ Return the mock cursor. """
-        return self.fake_cursor
-
-    def commit(self):
-        """ Mark the transaction as committed. """
-        self.committed = True
-
-    def rollback(self):
-        """ Mark the transaction as rolled back. """
-        self.rolled_back = True
-
-    def close(self):
-        """ Mark the connection as closed. """
-        self.closed = True
-
-
-def test_collect_and_save_returns_empty_list_when_cache_is_empty(monkeypatch):
-    """ Test that `collect_and_save` returns an empty list when no keys exist in cache. """
-    monkeypatch.setattr(tasks, 'cache', FakeCache(keys=[]))
-
-    assert tasks.collect_and_save.run() == []
-
-
-def test_collect_and_save_splits_task_ids_into_configured_batches(monkeypatch):
-    """ Test that `collect_and_save` splits task IDs into batches based on configuration. """
-    submitted_batches = []
-
-    def fake_delay(batch):
-        submitted_batches.append(batch)
-        return SimpleNamespace(id=f'batch-{len(submitted_batches)}')
-
-    monkeypatch.setattr(tasks, 'cache', FakeCache(keys=['book:1', 'book:2', 'book:3']))
-    monkeypatch.setattr(tasks.scraper_settings, 'batch_size', 2)
-    delay_method = 'delay'
-    monkeypatch.setattr(tasks.bulk_save_to_db, delay_method, fake_delay)
-
-    assert tasks.collect_and_save.run() == ['batch-1', 'batch-2']
-    assert submitted_batches == [['1', '2'], ['3']]
-
 
 URL_INDEX = tasks.BOOK_COLUMNS.index('url')
 
@@ -189,13 +25,13 @@ def written_rows(rows):
     return [(index, row[URL_INDEX]) for index, row in enumerate(rows, start=1)]
 
 
-def test_bulk_save_to_db_writes_valid_books_as_one_batch(monkeypatch):
+def test_bulk_save_to_db_writes_valid_books_as_one_batch(monkeypatch, new_cache, new_connection, make_book):
     """ Test that `bulk_save_to_db` processes valid book items, commits transaction, and cleans cache. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': make_book(title='First', url='https://example.test/1'),
         'book:2': make_book(title='Second', url='https://example.test/2'),
     })
-    fake_connection = FakeConnection()
+    fake_connection = new_connection()
     executed = {}
 
     def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
@@ -228,15 +64,16 @@ def test_bulk_save_to_db_writes_valid_books_as_one_batch(monkeypatch):
     assert fake_cache.deleted == ('book:1', 'book:2')
 
 
-def test_bulk_save_to_db_tells_new_updated_and_up_to_date_books_in_the_log(monkeypatch, caplog):
+def test_bulk_save_to_db_tells_new_updated_and_up_to_date_books_in_the_log(
+        monkeypatch, caplog, new_cache, new_connection, make_book):
     """ Test the log counts: a book the database did not know is new, a known one that was written is updated,
     a known one that was not returned (the stored scrape is not older) is already up to date. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': make_book(title='New', url='https://example.test/new'),
         'book:2': make_book(title='Changed', url='https://example.test/changed'),
         'book:3': make_book(title='Same', url='https://example.test/same'),
     })
-    connection = FakeConnection(known_urls=['https://example.test/changed', 'https://example.test/same'])
+    connection = new_connection(known_urls=['https://example.test/changed', 'https://example.test/same'])
 
     def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
         _ = (cursor, sql, rows, page_size, fetch)
@@ -256,14 +93,16 @@ def test_bulk_save_to_db_tells_new_updated_and_up_to_date_books_in_the_log(monke
     assert params == (['https://example.test/changed', 'https://example.test/new', 'https://example.test/same'],)
 
 
-def test_bulk_save_to_db_writes_the_newest_of_duplicate_urls(monkeypatch, caplog):
+# pylint: disable-next=too-many-arguments,too-many-positional-arguments
+def test_bulk_save_to_db_writes_the_newest_of_duplicate_urls(
+        monkeypatch, caplog, new_cache, new_connection, make_book, now):
     """ Test that of several cache entries with one url only the newest scrape is written (two rows with the same
     url would fail the whole INSERT ... ON CONFLICT DO UPDATE) and all the entries are removed from the cache. """
     url = 'https://example.test/dup'
-    fake_cache = FakeCache(values={
-        'book:1': make_book(title='Old', url=url, scraped_at=NOW),
-        'book:2': make_book(title='Newest', url=url, scraped_at=NOW + timedelta(minutes=5)),
-        'book:3': make_book(title='Middle', url=url, scraped_at=NOW + timedelta(minutes=1)),
+    fake_cache = new_cache(values={
+        'book:1': make_book(title='Old', url=url, scraped_at=now),
+        'book:2': make_book(title='Newest', url=url, scraped_at=now + timedelta(minutes=5)),
+        'book:3': make_book(title='Middle', url=url, scraped_at=now + timedelta(minutes=1)),
     })
     executed = {}
 
@@ -274,7 +113,7 @@ def test_bulk_save_to_db_writes_the_newest_of_duplicate_urls(monkeypatch, caplog
 
     monkeypatch.setattr(tasks, 'cache', fake_cache)
     monkeypatch.setattr(tasks, EXECUTE_VALUES, fake_execute_values)
-    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: FakeConnection())
+    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: new_connection())
 
     with caplog.at_level('INFO'):
         result = tasks.bulk_save_to_db.run(['1', '2', '3'])
@@ -285,9 +124,9 @@ def test_bulk_save_to_db_writes_the_newest_of_duplicate_urls(monkeypatch, caplog
     assert '2 duplicates' in caplog.text
 
 
-def test_bulk_save_to_db_sorts_rows_by_url(monkeypatch):
+def test_bulk_save_to_db_sorts_rows_by_url(monkeypatch, new_cache, new_connection, make_book):
     """ Test that the rows are sent in the order of the url, so that parallel batches lock shared rows in one order. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': make_book(title='B', url='https://example.test/b'),
         'book:2': make_book(title='C', url='https://example.test/c'),
         'book:3': make_book(title='A', url='https://example.test/a'),
@@ -301,19 +140,19 @@ def test_bulk_save_to_db_sorts_rows_by_url(monkeypatch):
 
     monkeypatch.setattr(tasks, 'cache', fake_cache)
     monkeypatch.setattr(tasks, EXECUTE_VALUES, fake_execute_values)
-    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: FakeConnection())
+    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: new_connection())
 
     tasks.bulk_save_to_db.run(['1', '2', '3'])
 
     assert [row[0] for row in executed['rows']] == ['A', 'B', 'C']
 
 
-def test_newest_book_per_url_keeps_one_book_per_url_sorted_by_url():
+def test_newest_book_per_url_keeps_one_book_per_url_sorted_by_url(make_book_model, now):
     """ Test the pure helper: the newest scrape of every url, books sorted by url. """
     books = [
-        make_book_model('b-old', 'https://example.test/b', NOW),
-        make_book_model('a', 'https://example.test/a', NOW),
-        make_book_model('b-new', 'https://example.test/b', NOW + timedelta(seconds=1)),
+        make_book_model('b-old', 'https://example.test/b', now),
+        make_book_model('a', 'https://example.test/a', now),
+        make_book_model('b-new', 'https://example.test/b', now + timedelta(seconds=1)),
     ]
 
     result = tasks.newest_book_per_url(books)
@@ -321,12 +160,12 @@ def test_newest_book_per_url_keeps_one_book_per_url_sorted_by_url():
     assert [book.title for book in result] == ['a', 'b-new']
 
 
-def test_bulk_save_to_db_skips_invalid_json(monkeypatch):
+def test_bulk_save_to_db_skips_invalid_json(monkeypatch, new_cache, new_connection, make_book):
     """ Test that `bulk_save_to_db` skips malformed JSON records without failing the batch. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': '{not-json',
         'book:2': make_book(title='Valid', url='https://example.test/valid'), })
-    fake_connection = FakeConnection()
+    fake_connection = new_connection()
     executed = {}
 
     def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
@@ -348,9 +187,9 @@ def test_bulk_save_to_db_skips_invalid_json(monkeypatch):
     assert fake_cache.deleted == ('book:2', 'book:1')
 
 
-def test_bulk_save_to_db_skips_book_in_old_cache_format(monkeypatch, caplog):
+def test_bulk_save_to_db_skips_book_in_old_cache_format(monkeypatch, caplog, new_cache, new_connection, make_book):
     """ Test that a cache entry without the new Book fields is reported, removed and not sent to the database. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': '{"title": "Old format", "url": "https://example.test/old"}',
         'book:2': make_book(title='Valid', url='https://example.test/valid'),
     })
@@ -363,7 +202,7 @@ def test_bulk_save_to_db_skips_book_in_old_cache_format(monkeypatch, caplog):
 
     monkeypatch.setattr(tasks, 'cache', fake_cache)
     monkeypatch.setattr(tasks, EXECUTE_VALUES, fake_execute_values)
-    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: FakeConnection())
+    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: new_connection())
 
     with caplog.at_level('INFO'):
         result = tasks.bulk_save_to_db.run(['1', '2'])
@@ -379,12 +218,13 @@ def test_bulk_save_to_db_skips_book_in_old_cache_format(monkeypatch, caplog):
     assert 'Saved 1 new and 0 updated books to database (0 already up to date, 0 duplicates, 1 skipped)' in caplog.text
 
 
-def test_bulk_save_to_db_rolls_back_and_keeps_cache_on_database_error(monkeypatch):
+def test_bulk_save_to_db_rolls_back_and_keeps_cache_on_database_error(
+        monkeypatch, new_cache, new_connection, make_book):
     """ Test that `bulk_save_to_db` rolls back, keeps the cache and raises the error upon database error. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': make_book(),
     })
-    fake_connection = FakeConnection()
+    fake_connection = new_connection()
 
     def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
         _ = (cursor, sql, rows, page_size, fetch)
@@ -418,10 +258,11 @@ def make_row_error_execute_values(bad_urls, error_class, calls):
     return fake_execute_values
 
 
-def test_bulk_save_to_db_saves_the_good_books_when_the_database_rejects_one(monkeypatch, caplog):
+def test_bulk_save_to_db_saves_the_good_books_when_the_database_rejects_one(
+        monkeypatch, caplog, new_cache, new_connection, make_book):
     """ Test that a CHECK violation of one book fails the batch INSERT, the books are then written one by one in
     SAVEPOINTs and only the bad one is skipped (reported with its url and reason) and removed from the cache. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': make_book(title='Good 1', url='https://example.test/1'),
         'book:2': make_book(title='Bad', url='https://example.test/2'),
         'book:3': make_book(title='Good 3', url='https://example.test/3'),
@@ -429,7 +270,7 @@ def test_bulk_save_to_db_saves_the_good_books_when_the_database_rejects_one(monk
     connections = []
 
     def fake_connect(**_kwargs):
-        connections.append(FakeConnection())
+        connections.append(new_connection())
         return connections[-1]
 
     calls = []
@@ -461,16 +302,17 @@ def test_bulk_save_to_db_saves_the_good_books_when_the_database_rejects_one(monk
     assert 'Saved 2 new and 0 updated books to database (0 already up to date, 0 duplicates, 1 skipped)' in caplog.text
 
 
-def test_bulk_save_to_db_reports_a_value_that_does_not_fit_the_column_as_database_data(monkeypatch):
+def test_bulk_save_to_db_reports_a_value_that_does_not_fit_the_column_as_database_data(
+        monkeypatch, new_cache, new_connection, make_book):
     """ Test that a DataError (e.g. numeric overflow) is a row-level error too and has its own kind. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': make_book(title='Good', url='https://example.test/1'),
         'book:2': make_book(title='Huge price', url='https://example.test/2'),
     })
     overflow = pg_errors.NumericValueOutOfRange
     monkeypatch.setattr(tasks, 'cache', fake_cache)
     monkeypatch.setattr(tasks, EXECUTE_VALUES, make_row_error_execute_values({'https://example.test/2'}, overflow, []))
-    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: FakeConnection())
+    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: new_connection())
 
     result = tasks.bulk_save_to_db.run(['1', '2'])
 
@@ -478,17 +320,18 @@ def test_bulk_save_to_db_reports_a_value_that_does_not_fit_the_column_as_databas
     assert [(item['url'], item['kind']) for item in result['skipped']] == [('https://example.test/2', 'database_data')]
 
 
-def test_bulk_save_to_db_keeps_the_batch_in_the_cache_when_the_database_rejects_every_book(monkeypatch):
+def test_bulk_save_to_db_keeps_the_batch_in_the_cache_when_the_database_rejects_every_book(
+        monkeypatch, new_cache, new_connection, make_book):
     """ Test the safety valve: if every book is rejected the cause is probably the code or the schema, not the books,
     so nothing is deleted and the task fails as for any database error. """
-    fake_cache = FakeCache(values={
+    fake_cache = new_cache(values={
         'book:1': make_book(url='https://example.test/1'),
         'book:2': make_book(url='https://example.test/2'),
     })
     connections = []
 
     def fake_connect(**_kwargs):
-        connections.append(FakeConnection())
+        connections.append(new_connection())
         return connections[-1]
 
     not_null = pg_errors.NotNullViolation
@@ -504,9 +347,10 @@ def test_bulk_save_to_db_keeps_the_batch_in_the_cache_when_the_database_rejects_
     assert all(connection.rolled_back and not connection.committed and connection.closed for connection in connections)
 
 
-def test_bulk_save_to_db_does_not_retry_one_by_one_on_an_error_that_is_not_about_a_row(monkeypatch):
+def test_bulk_save_to_db_does_not_retry_one_by_one_on_an_error_that_is_not_about_a_row(
+        monkeypatch, new_cache, new_connection, make_book):
     """ Test that e.g. a missing table (ProgrammingError) fails the batch at once instead of "rejecting" every book. """
-    fake_cache = FakeCache(values={'book:1': make_book(), 'book:2': make_book(url='https://example.test/2')})
+    fake_cache = new_cache(values={'book:1': make_book(), 'book:2': make_book(url='https://example.test/2')})
     calls = []
 
     def fake_execute_values(cursor, sql, rows, page_size=100, fetch=False):
@@ -516,7 +360,7 @@ def test_bulk_save_to_db_does_not_retry_one_by_one_on_an_error_that_is_not_about
 
     monkeypatch.setattr(tasks, 'cache', fake_cache)
     monkeypatch.setattr(tasks, EXECUTE_VALUES, fake_execute_values)
-    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: FakeConnection())
+    monkeypatch.setattr(db.psycopg2, CONNECT, lambda **kwargs: new_connection())
 
     with pytest.raises(tasks.psycopg2.ProgrammingError):
         tasks.bulk_save_to_db.run(['1', '2'])
@@ -525,9 +369,9 @@ def test_bulk_save_to_db_does_not_retry_one_by_one_on_an_error_that_is_not_about
     assert not fake_cache.deleted
 
 
-def test_bulk_save_to_db_with_only_bad_cache_entries_cleans_them_without_touching_the_database(monkeypatch):
+def test_bulk_save_to_db_with_only_bad_cache_entries_cleans_them_without_touching_the_database(monkeypatch, new_cache):
     """ Test that a batch of bad cache entries only is reported and removed, and no connection is opened. """
-    fake_cache = FakeCache(values={'book:1': '{not-json', 'book:2': '[]'})
+    fake_cache = new_cache(values={'book:1': '{not-json', 'book:2': '[]'})
 
     def no_connect(**_kwargs):
         raise AssertionError('the database must not be used')
