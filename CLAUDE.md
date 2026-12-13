@@ -23,7 +23,9 @@ poetry run book-scraper [--loglevel DEBUG] [--logfile logs/scraper.log]   # scra
 poetry run celery -A book_scraper.celery_app worker --pool=threads --concurrency=3 --loglevel=INFO
 ```
 
-Redis must be reachable (`docker run -d -p 6379:6379 --name redis-book-scraper redis:8-alpine`); PostgreSQL is needed for the DB write phase (compose maps it to host port 5433).
+Redis must be reachable (local mode: `docker compose up -d --wait redis-local`, host port `REDIS_PORT`, default 6379); PostgreSQL is needed for the DB write phase (local mode: installed on the host, `DB_PORT`).
+
+The local and the Docker mode are separated (ROADMAP 5.1): the local mode runs only Redis in Docker (compose service `redis-local`, profile `local`, no volume), the Docker mode has its own `redis`, `postgres` and Flower. Host ports of the Docker mode come from `DOCKER_REDIS_PORT` (6380), `DOCKER_DB_PORT` (5433) and `DOCKER_FLOWER_PORT` (5556) (`config.DockerSettings`), so the two modes never share a broker and can run at the same time; Docker services write logs to `logs/docker/` (local mode: `logs/`, `logs/local/` after ROADMAP 5.2).
 
 ## Architecture
 

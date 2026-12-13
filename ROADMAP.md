@@ -42,7 +42,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   Docker-режима - 5.3; общую переработку README делает 9.1 (эмодзи в заголовках README остаются как оформление,
   убираются только эмодзи и символы-модификаторы из кода программы).
 
-- [ ] 5.1 Раздельные ресурсы режимов (Redis, порты, логи).
+- [x] 5.1 Раздельные ресурсы режимов (Redis, порты, логи).
   Разбор: Redis сейчас один на оба режима: локальный launcher подключается к службе `redis` compose (хост-порт
   `REDIS_PORT`), а worker Docker-стека (`restart: unless-stopped`) ходит в тот же контейнер, поэтому забирает задачи
   локального запуска и пишет книги в PostgreSQL контейнера. Кроме того, Flower и логи (`./logs/worker.log`,
@@ -59,6 +59,20 @@ PostgreSQL) с тремя рабочими способами запуска: л
   `./logs/docker:/app/logs`, локальный launcher пишет в `logs/local/` (это делает 5.2). (5) Проверить на живом Docker:
   служба из профиля стартует по явному имени (`docker compose up -d --wait redis-local`). (6) README: схема
   разделения и таблица портов (режим / Redis / PostgreSQL / Flower / логи).
+  **Результат:** `docker-compose.yml` - служба `redis-local` (профиль `local`, `redis-local-book-scraper`, порт
+  `${REDIS_PORT:-6379}`, healthcheck, без тома, сеть `book-scraper-network`); `redis` публикуется на
+  `${DOCKER_REDIS_PORT:-6380}`, `postgres` - на `${DOCKER_DB_PORT:-5433}`, `flower` - на `${DOCKER_FLOWER_PORT:-5556}`;
+  у worker, Beat, Flower и scraper том логов `./logs/docker:/app/logs`. `config.py` - класс `DockerSettings`
+  (префикс `DOCKER_`, поля `redis_port`, `flower_port`, `db_port`) и экземпляр `docker_settings`; `.env.example` -
+  раздел «Docker mode: host ports» и пояснения к ключам локального режима; README - раздел «Run Modes and Ports» с
+  таблицей, Flower 5555 / 5556, `docker compose up -d --wait redis-local` вместо `docker run` в Quick Start;
+  CLAUDE.md - описание разделения режимов. Проверено: `docker compose config` без ошибок; без профиля `redis-local`
+  не входит в список служб, с профилем входит; `docker compose up -d --wait redis-local` по явному имени поднимает
+  только его (healthy, PONG с хоста на 6379), `stop` и `down` отрабатывают (тестовые контейнер и сеть удалены);
+  значения по умолчанию и переопределение `DOCKER_REDIS_PORT` в `DockerSettings` работают; 53 теста, pylint 10/10,
+  mypy чисто. Не проверено: полный запуск Docker-стека с новыми портами и `logs/docker/` (это 5.3 и 5.5);
+  `DOCKER_*` в локальном `.env` пользователя не добавлялись (работают значения по умолчанию). Локальный launcher пока
+  по-прежнему пишет логи в `logs/` и ждёт Redis на 6379 (`logs/local/` и запуск `redis-local` - в 5.2).
 
 - [ ] 5.2 Локальный launcher (`src/launcher/local_run.py`, команда `book-scraper-local`).
   Исходные задачи: упростить launcher, убрать `docker compose stop` из `cleanup` (вызывается трижды), убрать хардкод

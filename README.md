@@ -74,8 +74,8 @@ poetry install
 # Copy environment file
 cp .env.example .env
 
-# Start Redis in Docker
-docker run -d -p 6379:6379 --name redis-book-scraper redis:8-alpine
+# Start Redis of the local mode in Docker (the only container of this mode; port 6379)
+docker compose up -d --wait redis-local
 
 # Terminal 1: Celery Worker
 poetry run celery -A book_scraper.celery_app worker --loglevel=INFO --pool=threads
@@ -99,12 +99,31 @@ docker compose up -d
 # Check services
 docker compose ps
 
-# View Flower UI
-open http://localhost:5555
+# View Flower UI (the Docker mode uses its own host ports, see the table below)
+open http://localhost:5556
 
 # Stop everything
 docker compose down
 ```
+
+### Run Modes and Ports
+
+The local mode and the Docker mode are separated: each has its own Redis, PostgreSQL, Flower and log folder, so
+a Docker worker never takes the tasks of a local run and the two modes can run at the same time.
+
+| | Local mode | Docker mode |
+|---|---|---|
+| What runs in Docker | only Redis (`redis-local` service, profile `local`) | everything: Redis, PostgreSQL, migrations, worker, Beat, Flower, scraper |
+| What runs on the host | PostgreSQL, worker, Beat, Flower, scraper | nothing |
+| Redis (host port) | `6379` (`REDIS_PORT`) | `6380` (`DOCKER_REDIS_PORT`) |
+| PostgreSQL (host port) | `5432` (`DB_PORT`, installed on the host) | `5433` (`DOCKER_DB_PORT`) |
+| Flower (host port) | `5555` (`FLOWER_PORT`) | `5556` (`DOCKER_FLOWER_PORT`) |
+| Logs | `logs/` (`logs/local/` after ROADMAP 5.2) | `logs/docker/` |
+
+Inside the Docker network the containers always use the standard ports (`redis:6379`, `postgres:5432`, Flower
+`5555`); the `DOCKER_*` variables change only the ports published on the host and are optional (the defaults are
+shown). `redis-local` has no volume: its data (cache and task results live 3600 s) is needed only while a run lasts,
+to reset it remove the container.
 
 ## 📊 How It Works
 
@@ -138,7 +157,8 @@ docker compose down
 
 ### Flower Web UI
 ```
-http://localhost:5555
+http://localhost:5555    # local mode
+http://localhost:5556    # Docker mode
 ```
 - Real-time task status
 - Worker availability
@@ -369,7 +389,7 @@ book-scraper/
 ├── Dockerfile               # Multi-stage build
 ├── docker-compose.yml       # Local deployment
 ├── .env.example             # Environment template
-└── logs/                    # Application logs
+└── logs/                    # Application logs (logs/docker/ - Docker mode; local mode: see "Run Modes and Ports")
 ```
 
 ## 📄 License

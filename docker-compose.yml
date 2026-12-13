@@ -39,14 +39,38 @@ x-redis-db-env: &redis-db-env
   <<: [ *redis-env, *db-env ]
 
 services:
-  # Redis - message broker and cache
+  # Redis - message broker and cache of the Docker mode (host port DOCKER_REDIS_PORT, 6380 by default)
+  # Redis - брокер сообщений и кэш Docker-режима (порт хоста DOCKER_REDIS_PORT, по умолчанию 6380)
   redis:
     image: redis:8-alpine
     container_name: redis-book-scraper
     ports:
-      - "${REDIS_PORT}:6379"
+      - "${DOCKER_REDIS_PORT:-6380}:6379"
     volumes:
       - redis_data:/data
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - book-scraper-network
+
+  # Redis of the local mode (book-scraper-local): only Redis runs in Docker, everything else runs on the host.
+  # It is a separate instance from `redis`, so the two modes never share a broker (the Docker worker cannot take the
+  # tasks of a local run). Host port REDIS_PORT (6379 by default). No volume: the data is needed only while a run
+  # lasts (the cache and the task results live 3600 s); to reset it, remove the container.
+  # Redis локального режима (book-scraper-local): в Docker работает только Redis, всё остальное - на хосте.
+  # Это отдельный экземпляр от `redis`, поэтому режимы не делят брокер (worker Docker не заберёт задачи локального
+  # запуска). Порт хоста REDIS_PORT (по умолчанию 6379). Без тома: данные нужны только на время запуска (кэш и
+  # результаты задач живут 3600 с); для сброса достаточно удалить контейнер.
+  # Start: docker compose up -d --wait redis-local (a service of a profile starts when it is named explicitly)
+  redis-local:
+    image: redis:8-alpine
+    container_name: redis-local-book-scraper
+    profiles: [ "local" ]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
     healthcheck:
       test: [ "CMD", "redis-cli", "ping" ]
       interval: 5s
@@ -64,7 +88,7 @@ services:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
     ports:
-      - "5433:5432"
+      - "${DOCKER_DB_PORT:-5433}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -123,7 +147,7 @@ services:
       migrate:
         condition: service_completed_successfully
     volumes:
-      - ./logs:/app/logs
+      - ./logs/docker:/app/logs
       - .:/app
       - /app/.venv
     networks:
@@ -152,7 +176,7 @@ services:
       migrate:
         condition: service_completed_successfully
     volumes:
-      - ./logs:/app/logs
+      - ./logs/docker:/app/logs
       - .:/app
       - /app/.venv
     networks:
@@ -179,9 +203,9 @@ services:
       celery_worker:
         condition: service_started
     ports:
-      - "${FLOWER_PORT}:5555"
+      - "${DOCKER_FLOWER_PORT:-5556}:5555"
     volumes:
-      - ./logs:/app/logs
+      - ./logs/docker:/app/logs
     networks:
       - book-scraper-network
     restart: unless-stopped
@@ -217,7 +241,7 @@ services:
       migrate:
         condition: service_completed_successfully
     volumes:
-      - ./logs:/app/logs
+      - ./logs/docker:/app/logs
       - .:/app
       - /app/.venv
     networks:

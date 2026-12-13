@@ -126,6 +126,19 @@ class FlowerSettings(BaseSettings):
     model_config = SettingsConfigDict(**BASE_MODEL_CONFIG)
 
 
+# pylint: disable=too-few-public-methods
+class DockerSettings(BaseSettings):
+    """
+    Host ports of the Docker mode: they differ from the ports of the local mode, so the two modes do not interfere
+    Порты хоста Docker-режима: они отличаются от портов локального режима, поэтому режимы не мешают друг другу
+    """
+    redis_port: int = Field(default=6380, description='Host port of the Docker mode Redis')
+    flower_port: int = Field(default=5556, description='Host port of the Docker mode Flower web UI')
+    db_port: int = Field(default=5433, description='Host port of the Docker mode PostgreSQL')
+
+    model_config = SettingsConfigDict(**BASE_MODEL_CONFIG, env_prefix='DOCKER_')
+
+
 # pylint: disable=too-many-instance-attributes
 @dataclass(frozen=True)
 class Selectors:
@@ -148,4 +161,5 @@ db_settings = DatabaseSettings()
 redis_settings = RedisSettings()
 logging_settings = LoggingSettings()
 flower_settings = FlowerSettings()
+docker_settings = DockerSettings()
 selectors = Selectors()
