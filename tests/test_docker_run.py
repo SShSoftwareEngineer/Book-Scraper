@@ -15,7 +15,7 @@ ALL_SERVICES = {'redis', 'postgres', 'migrate', 'celery_worker', 'celery_beat', 
 
 
 @pytest.fixture(name='env')
-def fixture_env(monkeypatch):
+def fixture_env(monkeypatch, tmp_path):
     """ Fake everything the launcher touches; returns the recorders for the assertions """
     env = SimpleNamespace(calls=[], services=set(ALL_SERVICES), running=set(), busy_ports=set(), docker_ok=True,
                           up_ok=True, remove_ok=True, logs_error=None, exit_code=EXIT_OK, drain_calls=[])
@@ -30,6 +30,7 @@ def fixture_env(monkeypatch):
             raise env.logs_error
         return 0
 
+    monkeypatch.setattr(docker_run, 'LOGS_DIR', tmp_path / 'logs' / 'docker')
     monkeypatch.setattr(docker_run, 'docker_available', lambda: env.docker_ok)
     monkeypatch.setattr(docker_run, 'compose_services', lambda: set(env.services) if env.services is not None else None)
     monkeypatch.setattr(docker_run, 'compose_running_services',
@@ -51,6 +52,23 @@ def test_start_builds_and_starts_the_whole_stack_without_wait(env):
     """ Test that the old scraper container is removed, then `up -d --build` runs for the whole stack, no --wait. """
     with DockerServices():
         assert env.calls == [('rm', ['scraper']), ('up', [], True, False)]
+
+
+def test_start_creates_the_log_folder_before_compose_up(env, monkeypatch, tmp_path):  # pylint: disable=unused-argument
+    """ Test that logs/docker is created by the launcher (as the host user), before compose could create it as root. """
+    created_before_up = []
+    fake_up = docker_run.compose_up  # the fake of the `env` fixture
+
+    def checking_up(services, build=False, wait=True):
+        created_before_up.append((tmp_path / 'logs' / 'docker').is_dir())
+        return fake_up(services, build, wait)
+
+    monkeypatch.setattr(docker_run, 'compose_up', checking_up)
+
+    with DockerServices():
+        pass
+
+    assert created_before_up == [True]
 
 
 def test_missing_docker_is_an_error_and_nothing_is_started(env):

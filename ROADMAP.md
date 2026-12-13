@@ -191,10 +191,57 @@ PostgreSQL) с тремя рабочими способами запуска: л
   строк; `--quiet-build` скрыл бы и причину сбоя сборки, поэтому не добавлен); баннер скрейпера в контейнере советует
   `docker-compose down` (текст не менялся: для запуска без launcher'а он подходит).
 
-- [ ] 5.4 Docker: убрать `.:/app` из production-сервисов, привести в порядок `read_only`/права на логи, применить
-  `common-security` к scraper, healthcheck воркера, почистить устаревшие комментарии в compose. Заметка: вместе с
-  `.:/app` исчезает анонимный том `/app/.venv`, из-за которого после смены зависимостей контейнер мог получать старое
-  окружение; каталог логов `logs/docker/` и порты - из 5.1.
+- [x] 5.4 Docker: образ самодостаточен (без `.:/app`), размеры образов и слои Dockerfile, `common-security` для
+  scraper, healthcheck worker'а, права на логи, комментарии. Исходная заметка: вместе с `.:/app` исчезает анонимный том
+  `/app/.venv`, из-за которого после смены зависимостей контейнер мог получать старое окружение; каталог логов
+  `logs/docker/` и порты - из 5.1.
+  Разбор: (a) `COPY . .` стоит в `runtime-base` до установки Chromium в `runtime-heavy`, поэтому любая правка в
+  репозитории (даже README или ROADMAP) сбрасывает кэш, и `--build` launcher'а заново ставит `apt` и качает Chromium
+  (около 185 МБ); (b) размеры образов раздуты дублированием слоёв: `chown -R appuser /app` копирует `.venv` отдельным
+  слоем (+216 МБ), `chown -R appuser /ms-playwright` после установки Chromium делает то же с браузером (слой 1,04 ГБ);
+  итого `runtime-base` (beat, flower, migrate) 780 МБ, `runtime-heavy` (worker, scraper) 2,25 ГБ; (c) `.:/app` и
+  анонимный `/app/.venv` в compose скрывают содержимое образа: после аварийной перезагрузки образ оказался с
+  повреждённым файлом `sqlalchemy/sql/schema.py` (0 байт), и `migrate` упал сразу, как только монтирования убрали; (d)
+  у `scraper` нет `common-security`; (e) в compose и Dockerfile устаревшие комментарии (`Uncomment to run automatically
+  on startup`, `SCRAPER_DELAY`, `docker run ... book-scraper-local`, русский без английского).
+  Решения пользователя: (1) Убрать `.:/app` и `/app/.venv` у `migrate`, worker, Beat и scraper: контейнер запускает
+  код образа (то, что собирает CI); после правки кода нужна пересборка (launcher делает `--build`, при запуске без
+  launcher'а - `docker compose up -d --build`; записать в README). Старые анонимные тома остаются мусором: один раз
+  `docker volume prune`. (2) Логи: каталог `./logs/docker:/app/logs` остаётся монтированием; launcher создаёт
+  `logs/docker/` до `up` (иначе на Linux Docker создал бы его от root, и `appuser` не смог бы писать); в README заметка
+  для Linux. У Flower монтирование логов убирается (у него нет `--logfile`). Остальная часть `/app` read-only.
+  (3) `common-security` для scraper (`read_only`, tmpfs, `cap_drop`, лимиты). (4) Healthcheck worker'а:
+  `celery -A book_scraper.celery_app inspect ping -d celery@$$HOSTNAME`, интервал 30 с, `timeout` 10 с (проба занимает
+  около 5 с), `start_period` 30 с; `scraper` ждёт `celery_worker: service_healthy`, поэтому при упавшем worker'е `up`
+  сразу возвращает ошибку, а не ждёт `TASK_WAIT_TIMEOUT`; у Beat проверки нет (подходящей пробы нет). (5) Комментарии
+  в compose и Dockerfile - EN/RU, устаревшее убирается. (6) Dockerfile делается в 5.4 (не отдельным пунктом): в образ
+  копируются только `src`, `alembic.ini`, `migrations` (не `COPY . .`), права через `COPY --chown` без рекурсивного
+  `chown`, Chromium без `chown` и до копирования кода; два финальных этапа поверх общей основы, имена целей
+  `runtime-base` и `runtime-heavy` сохраняются (их использует CI). Размеры образов проверить до и после (пользователь:
+  часть образов раньше была по 2 ГБ из-за копирования в каждый, на размеры надо обратить внимание).
+
+  **Результат:** `Dockerfile` переписан: этапы `builder` -> `system-base` (пользователь, venv через `COPY
+  --chown`, кода нет) -> `browser` (Chromium, кода нет) и две цели для CI и compose: `runtime-base` (system-base + код)
+  и `runtime-heavy` (browser + код); в образ копируются только `src`, `alembic.ini`, `migrations`, рекурсивных `chown`
+  нет, Chromium ставится `playwright install --only-shell` (код запускает браузер с `headless=True`, полный Chromium
+  был лишним, около 390 МБ); комментарии EN/RU. Размеры (`docker images`): `runtime-base` (beat, flower, migrate) 780
+  -> 496 МБ, `runtime-heavy` (worker, scraper) 2,25 -> 1,37 ГБ. Проверено на копии проекта: после правки файла в `src`
+  слой Chromium берётся из кэша (`CACHED`), пересобираются только слои с кодом (секунды). `docker-compose.yml`:
+  убраны `.:/app` и `/app/.venv` у `migrate`, worker, Beat и scraper (у Flower убрано и монтирование логов), у worker
+  healthcheck (`celery inspect ping`, 30 с / 10 с / `start_period` 30 с), `scraper` под `common-security`,
+  `restart: "no"` и `depends_on: celery_worker: service_healthy`; в начале файла описан порядок работы стека;
+  комментарии EN/RU, убраны устаревшие (`Uncomment to run automatically on startup`, `SCRAPER_DELAY`). Launcher
+  создаёт `logs/docker/` до `up` (тест). README: порядок работы стека, правило «код берётся из образа, после правки
+  пересобрать», `mkdir -p logs/docker` и `docker volume prune` для запуска без launcher'а, раздел «Docker Image Layout»
+  вместо «Docker Multi-Stage Optimization» (цифры в нём были неверные); CLAUDE.md - пункт Docker. Проверено вживую:
+  стек без `.:/app` с `scraper` под `read_only`/2 ГБ и healthcheck worker'а (`healthy` через 20 с, проба около 5 с) -
+  код 0, 20 из 20 книг; после аварийной перезагрузки компьютера образ оказался повреждён (`sqlalchemy/sql/schema.py` 0
+  байт), `migrate` упал сразу, как только монтирование убрали, пересборка без кэша всё исправила (раньше такой дефект
+  скрывал анонимный том `/app/.venv`); итоговый прогон `book-scraper-docker` на новых образах - код 0, 20 из 20
+  книг, всё остановлено. 139 тестов, pylint 10/10 (код 0), mypy чисто. Не проверено вживую: Ctrl+C (тесты), права на
+  `logs/docker/` на Linux (на Windows права не ограничивают), поведение при упавшем worker'е (`up` должен вернуть
+  ошибку по `depends_on`). Пользователю: после получения изменений `docker volume prune` (старые анонимные тома
+  `/app/.venv`) и первая сборка образов займёт несколько минут.
 
 - [ ] 5.5 Проверить, что оба режима (оба launcher'а) действительно работают end-to-end на живом сайте, в том числе
   одновременно (порты, Redis и логи не пересекаются, см. 5.1).

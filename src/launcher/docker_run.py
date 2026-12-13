@@ -14,6 +14,7 @@ Run it from the project root (`docker-compose.yml` and `.env` are looked up ther
 """
 
 import sys
+from pathlib import Path
 
 from book_scraper.config import docker_settings, redis_settings, scraper_settings
 from book_scraper.exit_codes import EXIT_FAILED
@@ -24,7 +25,7 @@ from launcher.redis_tools import wait_for_cache_drain
 from launcher.runner import LINE, ServiceError, ServiceStack, run_mode
 
 SCRAPER_SERVICE = 'scraper'  # the one-shot service that runs the scraper / одноразовая служба со скрейпером
-LOGS_DIR = 'logs/docker'  # logs of the Docker services on the host / логи Docker-сервисов на хосте
+LOGS_DIR = Path('logs') / 'docker'  # logs of the Docker services on the host / логи Docker-сервисов на хосте
 HOST = 'localhost'  # the published ports of the containers are on this host / опубликованные порты контейнеров
 
 
@@ -83,6 +84,11 @@ class DockerServices(ServiceStack):
         self.services = services
         self.running_before = running
         self.check_ports()
+        # Create the logs folder as the user of the host: otherwise Docker creates it (as root on Linux) and the
+        # containers, which run as a non-root user, cannot write the logs into it
+        # Создаём папку логов от имени пользователя хоста: иначе её создаст Docker (на Linux от root), и контейнеры,
+        # работающие не от root, не смогут писать в неё логи
+        LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
         print('Starting the Docker stack (the first start builds the images, it can take a few minutes)...')
         self.touched = True  # set before the calls: a failed start may leave containers that must be stopped
@@ -124,7 +130,7 @@ class DockerServices(ServiceStack):
         print(LINE + '\n')
         print('Access URLs:')
         print(f'   - Flower UI:  http://{HOST}:{docker_settings.flower_port}')
-        print(f'   - Logs:       ./{LOGS_DIR}/\n')
+        print(f'   - Logs:       ./{LOGS_DIR.as_posix()}/\n')
 
     def has_started(self) -> bool:
         """ True once the launcher began to start the stack """
