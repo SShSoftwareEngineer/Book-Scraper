@@ -180,3 +180,38 @@ def fixture_new_cache() -> type[FakeCache]:
 def fixture_new_connection() -> type[FakeConnection]:
     """ Factory of mock database connections: `new_connection(known_urls=...)`. """
     return FakeConnection
+
+
+@pytest.fixture(name='product_info')
+def fixture_product_info() -> dict[str, str]:
+    """ The raw "Product Information" table of a book page as the browser returns it (a fresh copy every time). """
+    return {
+        'UPC': 'a897fe39b1053632',
+        'Product Type': 'Books',
+        'Price (excl. tax)': '£51.77',
+        'Price (incl. tax)': '£51.77',
+        'Tax': '£0.00',
+        'Availability': 'In stock (22 available)',
+        'Number of reviews': '0',
+    }
+
+
+@pytest.fixture(name='make_raw')
+def fixture_make_raw(product_info: dict[str, str]) -> Callable[..., dict]:
+    """ Factory of the raw book values as `fetch_book_raw` returns them; the arguments replace fields. """
+
+    def make_raw(**changes) -> dict:
+        """ Raw values of a valid page (the first book of the site); `changes` replace fields. """
+        raw = {
+            'title': 'A Light in the Attic',
+            'price': '£51.77',
+            'rating_class': 'star-rating Three',
+            'image_src': '../../media/cache/fe/72/image.jpg',
+            'description': 'It is hard to imagine a world without A Light in the Attic.',
+            'product_info': dict(product_info),
+            'category': 'Poetry',
+        }
+        raw.update(changes)
+        return raw
+
+    return make_raw

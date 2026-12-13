@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en-us">
+<head><title>{title} | Minimal test page</title></head>
+<body>
+<ul class="breadcrumb">
+    <li><a href="../../index.html">Home</a></li>
+    <li><a href="../category/books_1/index.html">Books</a></li>{category_crumb}
+    <li class="active">{title}</li>
+</ul>
+<article class="product_page">
+    <div class="row">
+        <div class="col-sm-6">
+            <div class="carousel-inner">
+                <div class="item active">{image}</div>
+            </div>
+        </div>
+        <div class="col-sm-6 product_main">
+            <h1>{title}</h1>
+            <p class="price_color">{price}</p>
+            {rating}
+        </div>
+    </div>
+    {description}
+    <table class="table table-striped">
+        {rows}
+    </table>
+</article>
+</body>
+</html>

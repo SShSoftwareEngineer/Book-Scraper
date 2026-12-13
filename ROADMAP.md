@@ -47,7 +47,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   тестом). Папка пока пустая: `pytest -m integration` вернёт код 5 («тестов нет») до пункта 6.2. Отдельная заметка для
   6.3: команда покрытия `-m "integration or not integration"` включит и тесты `live`, их нужно исключить явно.
 
-- [ ] 6.2 Unit-тесты: парсер на HTML-фикстурах, конфиг, нормализация цены и рейтинга, `collect_and_save`,
+- [x] 6.2 Unit-тесты: парсер на HTML-фикстурах, конфиг, нормализация цены и рейтинга, `collect_and_save`,
   `bulk_save_to_db`, логика ожидания задач, определение кода возврата (`cli.evaluate_run`, 3.6 из архива этапа 3),
   замена закрытого браузера в `tasks.get_browser_context` (на заглушках Playwright, 3.7 из архива этапа 3).
   **Решения пользователя:** (1) Парсер не переписываем: извлечение полей остаётся на JS (`EXTRACT_BOOK_JS`), боевой
@@ -71,11 +71,36 @@ PostgreSQL) с тремя рабочими способами запуска: л
   (4) Async-тесты через `asyncio.run()`, без `pytest-asyncio`. (5) `pytest-cov` добавляется как dev-зависимость
   сейчас, чтобы видеть пробелы по ходу работы; порог покрытия и CI - в 6.3 и 8.2. (6) Маркер `live` регистрируется
   вместе с `integration` и по умолчанию исключается (`addopts`, уточняет 6.1, п. 3).
+  **Результат:** 309 тестов (291 unit, 17 integration, 1 live), `pylint .` 10.00/10, `mypy .` чистый. Покрытие
+  `book_scraper` + `launcher` (ветви включены) выросло с 73% до 94% на unit + integration + live (замер без порога, порог
+  ставится в 6.3). Остались непокрытыми: `cli.parse_args` / `configure_logging` / часть `main`, `__main__.py`, ветки
+  `launcher.local_run`, `_compat`. Что сделано:
+  - `pytest-cov 7.1.0` добавлен в dev-группу, `poetry.lock` обновлён.
+  - `tests/unit/book_scraper/`: `test_models.py` (+ `parse_price`, `parse_rating`, `parse_available`), новые
+    `test_config.py`, `test_parsers.py` (фальшивая страница: статусы, повторы, пагинация, категории, режим обхода),
+    `test_parse_book.py`, `test_browser_context.py` (заглушки Playwright), `test_cli.py` (+ `wait_for_tasks` на
+    поддельных часах, `evaluate_run`, `check_wait_settings`, `main`).
+  - Классификация ошибок `tasks.parse_book` проверена без брокера: задача запускается в eager-режиме (`apply`), браузерная
+    часть подменена; поэтому из 6.3 этот тест снят.
+  - `tests/integration/test_parser_html.py` (17 тестов, настоящий Chromium, сеть не нужна: страницы отдаёт
+    `page.route`), фикстура `run_in_browser` в общем `tests/conftest.py`. HTML: `tests/fixtures/html/book_real.html`
+    (неизменённый снимок книги) и `listing_real.html` (снимок страницы категории с боковой панелью, добавлен сверх
+    плана: проверяет селекторы листинга и категорий). Минимальные варианты (без описания, без картинки, без рейтинга,
+    другая валюта, лишняя и недостающая строки, коды 404/410/429/503) собираются из шаблона `book_minimal.html`
+    функцией `render_book`, а не лежат отдельными файлами (так короче и читаемее).
+  - `tests/live/test_live_site.py` (маркер `live` ставит `tests/live/conftest.py`): листинг, категории и 3 книги на
+    настоящем сайте; недоступный сайт даёт `skip`, смена вёрстки - падение. Запуск: `pytest -m live`.
+  - В unit-`conftest.py` добавлены фикстуры `product_info` и `make_raw` (общие для `test_models.py` и `test_parsers.py`).
+  - Описание запуска и требований к тестам: `docs/testing.md` (ссылка есть в README и `CLAUDE.md`).
+  - Замечание для Windows: `pylint` падает с `UnicodeEncodeError` при выводе сообщения с символом `£` в консоли cp1251;
+    обходится `PYTHONUTF8=1`, на CI (Linux) не проявляется.
 
 - [ ] 6.3 Integration-тесты с реальными Redis и Postgres (контейнеры); покрытие с порогом.
   **Перенесено из 6.2:** в `tests/integration` уже лежат тесты парсера на настоящем Chromium (HTML-фикстуры), поэтому
-  integration-окружению нужен Chromium (`playwright install chromium`); тест классификации ошибок `tasks.parse_book`
-  переезжает сюда, если его нельзя проверить без брокера; порог покрытия считается по `pytest-cov`, добавленному в 6.2.
+  integration-окружению нужен Chromium (`playwright install chromium`); порог покрытия считается по `pytest-cov`,
+  добавленному в 6.2 (замер после 6.2: 94% на unit + integration + live). Тест классификации ошибок
+  `tasks.parse_book` выполнен в 6.2 (unit, eager-режим), сюда не переносится.
+  После 6.3 обновить `docs/testing.md`: требование Docker, команды и состав integration-тестов.
   **Решения пользователя:** (1) Redis и Postgres в тестах поднимает `testcontainers-python` (dev-зависимость):
   контейнеры `redis:8-alpine` и `postgres:17-alpine` (версии как в `docker-compose.yml`, закреплены константами),
   случайные порты, один раз на сессию, лениво (только когда тест просит фикстуру: тесты парсера с Chromium Docker не

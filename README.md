@@ -499,13 +499,24 @@ book-scraper/
 │   ├── redis_tools.py       # Redis check, waiting until the cache is empty
 │   ├── compose.py           # `docker compose` calls with hints for errors
 │   └── ports.py             # Check of the host ports
-├── tests/                   # Tests
+├── tests/                   # Tests: unit / integration / live (see docs/testing.md)
+├── docs/                    # testing.md - how to run the tests and what they need
 ├── pyproject.toml           # Poetry dependencies
 ├── Dockerfile               # Multi-stage build (the image contains the code, no project folder mount)
 ├── docker-compose.yml       # Docker mode stack (services, order of start, healthchecks)
 ├── .env.example             # Environment template
 └── logs/                    # Application logs (logs/local/ - local mode, logs/docker/ - Docker mode)
 ```
+
+## 🧪 Testing
+
+```bash
+poetry run pytest                 # unit tests (default), no Redis / PostgreSQL / browser / network needed
+poetry run pytest -m integration  # parser on saved HTML in a real Chromium (playwright install chromium)
+poetry run pytest -m live         # canary on the real site (needs Chromium and internet access)
+```
+
+What every suite checks, what it needs, coverage and troubleshooting: [docs/testing.md](docs/testing.md).
 
 ## 📄 License
 
