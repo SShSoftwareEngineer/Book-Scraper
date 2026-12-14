@@ -34,6 +34,7 @@ def setup_event_loop_policy() -> None:
     # (через flower), а tornado переключает политику на WindowsSelectorEventLoopPolicy: без этого вызова worker падает
     # с NotImplementedError в asyncio.create_subprocess_exec (воспроизведено на Python 3.14.2, Windows).
     # TODO: the policy classes are deprecated since Python 3.14 and will be removed in Python 3.16; find a replacement.
+    # TODO: классы политик устарели с Python 3.14 и будут удалены в Python 3.16; найти замену.
     with warnings.catch_warnings():
         warnings.simplefilter('ignore', category=DeprecationWarning)
         # pylint: disable=deprecated-class

@@ -1,15 +1,6 @@
 """
 Data model of a scraped book and pure normalization functions for its raw string fields
 Модель данных скрапленной книги и чистые функции нормализации её сырых строковых полей
-
-parse_price(text) -> (Decimal, str): price text such as '£51.77' to amount and ISO currency code.
-parse_rating(text) -> int: star rating word ('One'..'Five') to 1..5.
-parse_available(text) -> int: availability text such as 'In stock (22 available)' to the number of copies.
-parse_count(text) -> int: a plain count such as the 'Number of reviews' value ('0') to an integer.
-parse_product_info(info) -> ProductInfo: the whole "Product Information" table to typed fields; unknown rows go
-   to extra_info.
-Book: a scraped book; Category: a category from the site sidebar; ListingResult: the outcome of crawling one listing.
-SkippedBook: a book that was not saved and why; explain_invalid_book(error) -> (kind, reason) for a bad cache entry.
 """
 
 import re
@@ -217,7 +208,8 @@ class ListingResult(BaseModel):
     """
     name: str | None = None
     start_url: str | None = None
-    urls: list[str] = []  # pydantic copies mutable defaults for every instance
+    # pydantic copies mutable defaults for every instance / pydantic копирует изменяемые значения по умолчанию
+    urls: list[str] = []
     pages_read: int = 0
     complete: bool = True
     stopped_at_page: int | None = None
@@ -273,10 +265,12 @@ class Book(BaseModel):
 
 # Kinds of the reasons why a book was skipped while saving (SkippedBook.kind)
 # Виды причин, по которым книга пропущена при сохранении (SkippedBook.kind)
-KIND_INVALID_JSON = 'invalid_json'  # the cache entry is not JSON / запись кэша не JSON
-KIND_INVALID_BOOK = 'invalid_book'  # JSON, but not a valid Book (old format, wrong values) / JSON, но не Book
-KIND_DATABASE_CONSTRAINT = 'database_constraint'  # rejected by CHECK / NOT NULL / отвергнута CHECK / NOT NULL
-KIND_DATABASE_DATA = 'database_data'  # a value does not fit the column type / значение не влезло в тип колонки
+KIND_INVALID_JSON = 'invalid_json'  # the cache entry is not JSON / запись кэша не является JSON
+# JSON, but not a valid Book (old format, wrong values) / JSON, но не валидная Book (старый формат, неверные значения)
+KIND_INVALID_BOOK = 'invalid_book'
+# The database rejected the book: CHECK or NOT NULL violated / БД отвергла книгу: нарушено CHECK или NOT NULL
+KIND_DATABASE_CONSTRAINT = 'database_constraint'
+KIND_DATABASE_DATA = 'database_data'  # a value does not fit the column type / значение не подходит к типу колонки
 
 
 class SkippedBook(TypedDict):
@@ -284,7 +278,7 @@ class SkippedBook(TypedDict):
     A book that was not saved and the reason (a plain dict, so that it survives the Celery JSON result)
     Книга, которая не сохранена, и причина (обычный dict, чтобы пройти через JSON-результат Celery)
 
-    Keys:
+    Attributes:
         task_id: Id of the parse task (the cache key) for a bad cache entry, None for a book the database rejected.
         url: Book URL, None if it cannot be read (e.g. the entry is not JSON).
         kind: One of the KIND_* values.

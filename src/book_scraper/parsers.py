@@ -1,17 +1,12 @@
 """
-The module contains HTML parsing functions - both sync and async versions
-
-book_urls_parser() -> list[ListingResult]: function for extracting book URLs using Playwright, by categories or
-   from a single listing (CRAWL_MODE); a failed page stops only its own listing, the collected URLs and the reason
-   are returned.
-parse_book_page(page, url: str) -> Book: function for parsing single book details using Playwright, given a page
-   object and book URL; raises PermanentScrapeError or TemporaryScrapeError (book_scraper.exceptions) when the page
-   cannot be parsed.
+Playwright parsing of the site pages: book URLs from listings and categories, details of a single book
+Разбор страниц сайта через Playwright: URL книг из листингов и категорий, данные одной книги
 """
 
 import asyncio
 import logging
 from dataclasses import asdict
+from typing import Any
 from urllib.parse import urljoin
 from playwright.async_api import Page, async_playwright  # pylint: disable=import-error
 from book_scraper.config import scraper_settings, selectors
@@ -24,8 +19,7 @@ logger = logging.getLogger(__name__)
 # Ошибки клиента, которые могут пройти сами: таймаут запроса и ограничение частоты
 TEMPORARY_CLIENT_ERRORS = frozenset({408, 429})
 
-# Pause between attempts to load a listing page, sec.
-# Пауза между попытками загрузить страницу листинга, сек.
+# Pause between attempts to load a listing page, sec. / Пауза между попытками загрузить страницу листинга, сек.
 RETRY_PAUSE = 1.0
 
 
@@ -82,7 +76,7 @@ def check_response_status(status: int | None, url: str) -> None:
     raise TemporaryScrapeError(message)
 
 
-async def fetch_book_raw(page, url: str) -> dict:
+async def fetch_book_raw(page: Page, url: str) -> dict[str, Any]:
     """
     Load the book page and extract raw field values in a single browser call
     Загружает страницу книги и извлекает сырые значения полей одним вызовом браузера
@@ -92,7 +86,7 @@ async def fetch_book_raw(page, url: str) -> dict:
         url: Book URL to load
 
     Returns:
-        dict: Raw field values
+        dict[str, Any]: Raw field values
 
     Raises:
         PermanentScrapeError: If the page does not exist (4xx)
@@ -106,7 +100,7 @@ async def fetch_book_raw(page, url: str) -> dict:
     return await page.evaluate(EXTRACT_BOOK_JS, asdict(selectors))
 
 
-def build_book(raw: dict, url: str) -> Book:
+def build_book(raw: dict[str, Any], url: str) -> Book:
     """
     Pure conversion of raw browser values to a normalized Book (no browser needed)
     Чистое преобразование сырых значений из браузера в нормализованную Book (браузер не нужен)
@@ -148,7 +142,7 @@ def build_book(raw: dict, url: str) -> Book:
     )
 
 
-async def parse_book_page(page, url: str) -> Book:
+async def parse_book_page(page: Page, url: str) -> Book:
     """
     Async parsing of single book details using Playwright (async version for Celery)
     Асинхронный разбор одной книги через Playwright (async-версия для Celery)
@@ -236,11 +230,12 @@ async def crawl_listing(page: Page, start_url: str, name: str | None = None) -> 
                          result.error)
             return result
         logger.debug('Extracting book URLs from page %s of %s', current_page, name or start_url)
-        # Get all book links on current page
+        # Get all book links on current page / Берём все ссылки на книги текущей страницы
         result.urls.extend(await page.locator(selectors.url_containers).evaluate_all(
             'elements => elements.map(el => el.href)'))
         result.pages_read = current_page
         # Stop at the requested depth or on the last page
+        # Останавливаемся на заданной глубине или на последней странице
         max_pages = scraper_settings.max_pages
         if max_pages is not None and current_page >= max_pages:
             return result
@@ -350,7 +345,13 @@ async def book_urls_parser_async() -> list[ListingResult]:
             await browser.close()
 
 
-# Sync wrapper for main script
+# Sync wrapper for main script / Синхронная обёртка для главного скрипта
 def book_urls_parser() -> list[ListingResult]:
-    """Sync wrapper for book_urls_parser_async"""
+    """
+    Sync wrapper for book_urls_parser_async
+    Синхронная обёртка для book_urls_parser_async
+
+    Returns:
+        list[ListingResult]: Results per listing
+    """
     return asyncio.run(book_urls_parser_async())

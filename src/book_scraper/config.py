@@ -1,10 +1,9 @@
 """
-The module contains setting classes and constants for a web scraping or data parsing
-Application configuration using Pydantic v2 BaseSettings
-Reads from .env file and environment variables
+Application settings (pydantic-settings, read from the .env file and environment variables), selectors and constants
+Настройки приложения (pydantic-settings, читаются из файла .env и переменных окружения), селекторы и константы
 """
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict  # type: ignore[import-not-found]
 
@@ -20,7 +19,10 @@ TASK_RETRY_DELAY = 5
 
 # pylint: disable=too-few-public-methods
 class ScraperSettings(BaseSettings):
-    """ Class for storing project system settings from environment variables """
+    """
+    Scraper settings: target site, crawl mode, batching, retries and timeouts (variables without a prefix)
+    Настройки скрейпера: сайт, режим обхода, батчи, повторы и таймауты (переменные без префикса)
+    """
     base_url: str = Field(default='', description='Base URL for scraping')
     max_pages: int | None = Field(default=1, ge=1, validation_alias='MAX_PAGE_PER_CATEGORY',
                                   description='Maximum pages to scrape per category, None = unlimited')
@@ -50,7 +52,7 @@ class ScraperSettings(BaseSettings):
 
     @field_validator('max_pages', mode='before')
     @classmethod
-    def _no_limit_to_none(cls, value):
+    def _no_limit_to_none(cls, value: Any) -> Any:
         """
         Treat an empty value or 0 as "no limit" (None); other values are validated as usual (>= 1)
         Пустое значение или 0 означает «без лимита» (None); остальные значения проверяются как обычно (>= 1)
@@ -61,7 +63,7 @@ class ScraperSettings(BaseSettings):
 
     @field_validator('crawl_mode', mode='before')
     @classmethod
-    def _normalize_crawl_mode(cls, value):
+    def _normalize_crawl_mode(cls, value: Any) -> Any:
         """
         Empty value means the default mode; the value is case-insensitive
         Пустое значение означает режим по умолчанию; регистр значения не важен
@@ -73,7 +75,7 @@ class ScraperSettings(BaseSettings):
 
     @field_validator('categories', mode='before')
     @classmethod
-    def _split_categories(cls, value):
+    def _split_categories(cls, value: Any) -> Any:
         """
         Split a comma-separated string ('Travel, Mystery') into a list of names; empty string -> empty list
         Разбивает строку через запятую ('Travel, Mystery') на список имён; пустая строка -> пустой список
@@ -85,7 +87,10 @@ class ScraperSettings(BaseSettings):
 
 # pylint: disable=too-few-public-methods
 class DatabaseSettings(BaseSettings):
-    """ Class for storing database settings from environment variables """
+    """
+    PostgreSQL connection settings (prefix DB_)
+    Настройки подключения к PostgreSQL (префикс DB_)
+    """
     name: str = Field(default='', description='Database name')
     host: str = Field(default='localhost', description='Database host')
     port: int = Field(default=5432, description='Database port')
@@ -97,7 +102,10 @@ class DatabaseSettings(BaseSettings):
 
 # pylint: disable=too-few-public-methods
 class RedisSettings(BaseSettings):
-    """ Class for storing Redis settings """
+    """
+    Redis settings: host, port and the logical DBs of the broker, the result backend and the cache (prefix REDIS_)
+    Настройки Redis: хост, порт и логические БД брокера, backend результатов и кэша (префикс REDIS_)
+    """
     host: str = Field(default='localhost', description='Redis host')
     port: int = Field(default=6379, description='Redis port')
     broker_db: int = Field(default=0, description='Redis DB for task broker')
@@ -109,7 +117,10 @@ class RedisSettings(BaseSettings):
 
 # pylint: disable=too-few-public-methods
 class LoggingSettings(BaseSettings):
-    """ Class for storing logging settings """
+    """
+    Log levels of the scraper, worker, beat and flower processes (prefix LOG_LEVEL_)
+    Уровни логирования процессов scraper, worker, beat и flower (префикс LOG_LEVEL_)
+    """
     scraper: str = Field(default='INFO', description='Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)')
     worker: str = Field(default='INFO', description='Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)')
     beat: str = Field(default='INFO', description='Log level (DEBUG, INFO, WARNING, ERROR, CRITICAL)')
@@ -120,7 +131,10 @@ class LoggingSettings(BaseSettings):
 
 # pylint: disable=too-few-public-methods
 class FlowerSettings(BaseSettings):
-    """ Class for storing flower settings """
+    """
+    Flower web UI settings (variable FLOWER_PORT)
+    Настройки веб-интерфейса Flower (переменная FLOWER_PORT)
+    """
     port: int = Field(default=5555, validation_alias='FLOWER_PORT', description='Flower web UI port')
 
     model_config = SettingsConfigDict(**BASE_MODEL_CONFIG)
@@ -144,7 +158,10 @@ class DockerSettings(BaseSettings):
 # pylint: disable=too-many-instance-attributes
 @dataclass(frozen=True)
 class Selectors:
-    """ Class for storing selectors used in the data parsing from environment variables """
+    """
+    CSS selectors of the site pages (the markup is fixed, so they are constants, not settings)
+    CSS-селекторы страниц сайта (разметка зафиксирована, поэтому это константы, а не настройки)
+    """
     url_containers: str = '.image_container a'
     next_page: str = '.next a'
     title: str = 'h1'
@@ -157,7 +174,7 @@ class Selectors:
     categories: str = '.side_categories ul ul li a'
 
 
-# Create instances of settings for use in the project
+# Create instances of settings for use in the project / Создаём экземпляры настроек для использования в проекте
 scraper_settings = ScraperSettings()
 db_settings = DatabaseSettings()
 redis_settings = RedisSettings()

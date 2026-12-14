@@ -1,6 +1,6 @@
 """
-Celery tasks for book scraping using async Playwright
-Optimized for Windows + Redis + Celery
+Celery tasks: parse one book with async Playwright into the Redis cache, save batches of books to PostgreSQL
+Задачи Celery: разбор одной книги через async Playwright в кэш Redis, сохранение батчей книг в PostgreSQL
 """
 
 import asyncio
@@ -9,9 +9,12 @@ import json
 import logging
 import threading
 from dataclasses import dataclass, field
+from typing import Any
+from celery import Task  # pylint: disable=import-error
 from celery.utils.log import get_task_logger
 
-from playwright.async_api import async_playwright  # pylint: disable=import-error
+from playwright.async_api import (  # pylint: disable=import-error
+    Browser, BrowserContext, Playwright, async_playwright)
 import psycopg2  # pylint: disable=import-error
 from psycopg2.extras import Json, execute_values  # pylint: disable=import-error
 from pydantic import ValidationError
@@ -24,20 +27,21 @@ from book_scraper.models import (KIND_DATABASE_CONSTRAINT, KIND_DATABASE_DATA, B
 from book_scraper.parsers import parse_book_page
 
 # Thread-local storage for Playwright instances (one per thread)
+# Потоковое хранилище объектов Playwright (по одному на поток)
 _thread_local = threading.local()
 
-# Создаем логгер, который Celery считает "своим"
+# Logger that Celery treats as its own / Логгер, который Celery считает «своим»
 logger = get_task_logger(__name__)
 
 
-async def close_browser(browser, playwright) -> None:
+async def close_browser(browser: Browser | None, playwright: Playwright | None) -> None:
     """
     Close a browser and stop its Playwright driver; errors of an already dead browser are ignored
     Закрывает браузер и останавливает драйвер Playwright; ошибки уже упавшего браузера игнорируются
 
     Args:
-        browser: Playwright browser or None
-        playwright: Started Playwright driver or None
+        browser: Playwright browser, None if it was not started
+        playwright: Started Playwright driver, None if it was not started
     """
     try:
         if browser is not None:
@@ -66,10 +70,13 @@ async def reset_thread_browser() -> None:
     await close_browser(browser, playwright)
 
 
-async def get_browser_context():
+async def get_browser_context() -> BrowserContext:
     """
     Get or create Playwright browser context for current Celery worker thread; a closed browser is replaced
     Возвращает или создаёт контекст браузера Playwright для текущего потока воркера; закрытый браузер заменяется
+
+    Returns:
+        BrowserContext: Context cached for this thread
     """
     context = getattr(_thread_local, 'context', None)
     browser = getattr(_thread_local, 'browser', None)
@@ -91,7 +98,9 @@ async def get_browser_context():
         browser = await playwright.chromium.launch(headless=True, args=['--disable-dev-shm-usage'])
 
         context = await browser.new_context()
-    except BaseException:  # also CancelledError: the attempt may be cancelled by the task time limit
+    # Also CancelledError: the attempt may be cancelled by the task time limit
+    # Включая CancelledError: попытка может быть отменена лимитом времени задачи
+    except BaseException:
         await close_browser(browser, playwright)
         raise
 
@@ -101,8 +110,14 @@ async def get_browser_context():
     return context
 
 
-def get_event_loop():
-    """Get or create event loop for current thread"""
+def get_event_loop() -> asyncio.AbstractEventLoop:
+    """
+    Get or create event loop for current thread
+    Возвращает или создаёт цикл событий для текущего потока
+
+    Returns:
+        asyncio.AbstractEventLoop: Open event loop of this thread
+    """
     try:
         loop = asyncio.get_event_loop()
         if loop.is_closed():
@@ -144,7 +159,7 @@ async def scrape_book_with_browser(url: str) -> Book:
 
 @app.task(bind=True, autoretry_for=(Exception,), dont_autoretry_for=(PermanentScrapeError,),
           max_retries=scraper_settings.max_retries, default_retry_delay=TASK_RETRY_DELAY)
-def parse_book(self, url: str):
+def parse_book(self: Task, url: str) -> str | None:
     """
     Parse single book and store result in Redis cache. One attempt is limited by TASK_TIMEOUT (Celery time limits
     do not work with the threads pool). Any error, including the timeout, is retried except PermanentScrapeError
@@ -158,22 +173,23 @@ def parse_book(self, url: str):
         url: Book URL to parse
 
     Returns:
-        str: Task ID (used as cache key)
+        str | None: Task ID (used as cache key); None only outside a running task
 
     Raises:
         TemporaryScrapeError: If the attempt did not finish within TASK_TIMEOUT (the task is retried)
     """
-    # Get or create event loop for this thread
+    # Get or create event loop for this thread / Берём или создаём цикл событий для этого потока
     loop = get_event_loop()
 
     # Run async parser in thread's event loop; wait_for cancels the attempt and frees the thread on timeout
+    # Запускаем async-парсер в цикле событий потока; wait_for отменяет попытку и освобождает поток по таймауту
     try:
         book = loop.run_until_complete(
             asyncio.wait_for(scrape_book_with_browser(url), timeout=scraper_settings.task_timeout))
     except TimeoutError as err:
         raise TemporaryScrapeError(f'Timed out after {scraper_settings.task_timeout:g} s: {url}') from err
 
-    # Store in Redis cache with task_id as key
+    # Store in Redis cache with task_id as key / Кладём в кэш Redis, ключ - task_id
     cache_key = f'book:{self.request.id}'
     cache.set(cache_key, book.model_dump_json(), ex=3600)
     logger.debug('Parsed and cached: %s', url)
@@ -201,7 +217,7 @@ UPSERT_BOOKS_SQL = f"""
 """
 
 
-def book_row(book: Book) -> tuple:
+def book_row(book: Book) -> tuple[Any, ...]:
     """
     Convert a Book to the row of values for UPSERT_BOOKS_SQL (the order of BOOK_COLUMNS)
     Преобразует Book в строку значений для UPSERT_BOOKS_SQL (порядок BOOK_COLUMNS)
@@ -210,7 +226,7 @@ def book_row(book: Book) -> tuple:
         book: Book to write
 
     Returns:
-        tuple: Values of the columns
+        tuple[Any, ...]: Values of the columns
     """
     return (book.title, book.category, book.price, book.currency, book.rating, book.available, book.image_url,
             book.description, book.upc, book.product_type, book.price_excl_tax, book.price_incl_tax, book.tax,
@@ -262,6 +278,12 @@ def entry_url(book_json: str | bytes) -> str | None:
     """
     Best-effort URL of a cache entry that is not a valid Book (None if it cannot be read)
     URL записи кэша, не являющейся корректной Book, по возможности (None, если прочитать нельзя)
+
+    Args:
+        book_json: Raw cache entry
+
+    Returns:
+        str | None: The url field of the entry, None if the entry is not JSON or has no string url
     """
     try:
         url = json.loads(book_json).get('url')
@@ -310,6 +332,12 @@ def describe_db_error(error: psycopg2.Error) -> str:
     """
     One-line description of a database error: the error class and the first line of the server message
     Описание ошибки БД одной строкой: класс ошибки и первая строка сообщения сервера
+
+    Args:
+        error: Error raised by psycopg2
+
+    Returns:
+        str: '<error class>: <first line of the server message>'
     """
     lines = (error.pgerror or str(error)).strip().splitlines()
     message = lines[0].removeprefix('ERROR:').strip() if lines else ''
@@ -418,6 +446,9 @@ def log_skipped(skipped: SkippedBook) -> None:
     """
     Log one skipped book: ERROR if the database rejected it, WARNING for a bad cache entry
     Логирует одну пропущенную книгу: ERROR, если её отвергла БД, WARNING для плохой записи кэша
+
+    Args:
+        skipped: Skipped book with the reason
     """
     level = logging.ERROR if skipped['kind'].startswith('database') else logging.WARNING
     logger.log(level, 'Book skipped (%s): %s: %s', skipped['kind'], skipped['url'] or f"task {skipped['task_id']}",
@@ -425,7 +456,7 @@ def log_skipped(skipped: SkippedBook) -> None:
 
 
 @app.task
-def bulk_save_to_db(task_ids: list[str]) -> dict:
+def bulk_save_to_db(task_ids: list[str]) -> dict[str, Any]:
     """
     Save batch of books from Redis cache to PostgreSQL (upsert by url: a newer scrape updates a known book). Of
     several cache entries with the same url the newest is written. A book that cannot be saved is skipped, not
@@ -443,7 +474,8 @@ def bulk_save_to_db(task_ids: list[str]) -> dict:
         task_ids: List of task IDs (cache keys)
 
     Returns:
-        dict: {'books': number of different books (urls) saved or already up to date, 'skipped': list of SkippedBook}
+        dict[str, Any]: {'books': number of different books (urls) saved or already up to date,
+            'skipped': list of SkippedBook}
 
     Raises:
         psycopg2.DatabaseError: If the database write fails; the batch is rolled back and its books stay in the cache
@@ -463,8 +495,7 @@ def bulk_save_to_db(task_ids: list[str]) -> dict:
                          len(batch), db_err)
             raise
 
-    # The cache is cleaned only after the commit
-    # Кэш очищается только после commit
+    # The cache is cleaned only after the commit / Кэш очищается только после commit
     keys_to_delete = cached.keys + cached.skipped_keys
     if keys_to_delete:
         cache.delete(*keys_to_delete)
@@ -490,23 +521,23 @@ def collect_and_save() -> list[str]:
     Returns:
         list[str]: IDs of database write tasks
     """
-    # Get all book cache keys
+    # Get all book cache keys / Берём все ключи книг в кэше
     pattern = 'book:*'
     book_keys = list(cache.scan_iter(match=pattern, count=100))  # pylint: disable=no-member
 
     if not book_keys:
         return []
 
-    # Extract task IDs from keys
+    # Extract task IDs from keys / Извлекаем id задач из ключей
     task_ids = [key.split(':')[1] for key in book_keys]
 
-    # Split into batches
+    # Split into batches / Делим на батчи
     batch_size = scraper_settings.batch_size
     batches = [task_ids[i:i + batch_size] for i in range(0, len(task_ids), batch_size)]
 
     logger.info('Collecting %s books in %s batches', len(task_ids), len(batches))
 
-    # Send each batch to database writer
+    # Send each batch to database writer / Отправляем каждый батч на запись в БД
     batch_task_ids = []
     for batch in batches:
         result = bulk_save_to_db.delay(batch)
