@@ -36,7 +36,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   **Результат:** в `ci-cd.yaml` lint-job запускает `pylint src tests migrations` и `mypy src tests migrations`, шаблонный комментарий удалён, из job `test` убран шаг `playwright install`. Локально: pylint 10.00/10, mypy без замечаний (46 файлов), 312 unit-тестов проходят. Команды обновлены в `CLAUDE.md` и `docs/testing.md`. (3) решение пользователя: версия Poetry в обоих jobs закреплена (`2.5.1`, как в шапке `poetry.lock`) вместо `latest`; при обновлении Poetry версию в workflow поднимать вручную. Незакреплённый `pip install poetry` в `Dockerfile` относится к 8.3.
   **Передано в 8.2:** в job `test` не включён `virtualenvs-in-project`, поэтому кэш `.venv` ничего не хранит; нужен ли параллельный запуск lint и test (сейчас `needs: lint`).
 
-- [ ] 8.2 Тесты в CI (Redis и Postgres поднимает `testcontainers` внутри тестов, а не `services:`, см. 6.3 в `docs/archive/stage-6-tests.md`), покрытие, проверка миграций (`upgrade`, `downgrade`, `upgrade`; перенесено из 4.4, см. `docs/archive/stage-4-alembic.md`), кэш зависимостей.
+- [x] 8.2 Тесты в CI (Redis и Postgres поднимает `testcontainers` внутри тестов, а не `services:`, см. 6.3 в `docs/archive/stage-6-tests.md`), покрытие, проверка миграций (`upgrade`, `downgrade`, `upgrade`; перенесено из 4.4, см. `docs/archive/stage-4-alembic.md`), кэш зависимостей.
   **Перенесено из 6.2:** integration-job ставит Chromium (`playwright install chromium`, желательно с кэшем); тест с
   маркером `live` запускается отдельным job по расписанию (например, раз в неделю), падение сообщает о смене вёрстки
   сайта, но не блокирует PR.
@@ -70,15 +70,58 @@ PostgreSQL) с тремя рабочими способами запуска: л
   локально: unit 312 тестов, integration 46, `coverage combine` объединил оба файла, итог 95%, порог проходит;
   integration отдельно даёт 46%, поэтому `--cov-fail-under=0` в `unit` и `integration` нужен. На Windows непокрыты ветки
   `_compat.py` для не-Windows (строка 29, `49->exit`), на Linux будут непокрыты строки 38-41 и 50: запас порога на
-  Linux покажет первый прогон. Не проверено: сам workflow на GitHub (YAML-проверка `actionlint` в Docker не
-  выполнена: запуск был отклонён), нужен первый прогон на PR.
+  Linux покажет первый прогон.
+  **Первый прогон на GitHub (draft PR):** все jobs зелёные. Покрытие на Linux: 1135 операторов, 46 пропущено
+  (на Windows 43), 244 ветви, итог 95% (порог 95 пройден); в `_compat.py` не покрыты строки 38-41 и 50, как и
+  ожидалось. Порог не меняем; в `[tool.coverage.report]` добавлен `precision = 2` (запас над порогом виден в
+  Job Summary с двумя знаками). Проверка кэшей на повторном прогоне и первый запуск `live.yaml` (возможен только после
+  слияния в `main`) остаются на момент слияния.
 
 - [ ] 8.3 Сборка и публикация Docker-образов: проверить после реструктуризации.
+  **Состояние на начало обсуждения:** `build-and-push` на `main` проходит; локально обе цели собираются (`runtime-base`
+  496 МБ, 82 с; `runtime-heavy` 1.37 ГБ, 126 с с нуля), запуск внутри образов работает (`book-scraper --help`,
+  `alembic --version`, пользователь `appuser`, Chromium в `heavy`). Найдено: образы собираются только на `main` и
+  release; четыре сборки на две цели с общим кэшем `type=gha`; теги `metadata-action` не используются (опубликованы
+  только изменяемые теги `:celery-worker`, `:celery-beat`, `:flower`, `:scraper`); `pip install poetry` без версии;
+  в `.env.example` нет `REGISTRY` и `IMAGE_NAME`, которые требует compose.
+  **Решения пользователя:**
+  (1) Проверка сборки в PR: отдельный job `docker-build`, параллельно с `lint`, `unit`, `integration`, на всех
+  событиях; собирает обе цели без публикации и запускает быструю проверку образов (`book-scraper --help`,
+  `alembic --version`, пользователь не root, для `heavy` каталог Chromium в `/ms-playwright`); `build-and-push`
+  добавляет его в `needs`.
+  (2) Структура сборки и теги (схема T4): два образа вместо четырёх, по одному на цель Dockerfile:
+  `ghcr.io/<owner>/book-scraper/base` (`runtime-base`: `migrate`, `celery_beat`, `flower`) и
+  `ghcr.io/<owner>/book-scraper/heavy` (`runtime-heavy`: `celery_worker`, `scraper`); у каждой сборки свой `scope`
+  кэша (`base`, `heavy`), общий для `docker-build` и `build-and-push`; два шага `metadata-action` и две сборки.
+  Теги: `latest` (только `main`), `sha-<коммит>` (каждая публикация), версия release (`type=semver`, только на
+  GitHub Release). Имена образов `base` и `heavy` выбраны по содержимому образа (стабильнее списка сервисов);
+  в `docker-compose.yml` пять строк `image:` меняются на `${REGISTRY}/${IMAGE_NAME}/base:latest` и `.../heavy:latest`,
+  обновляются `CLAUDE.md` и README; старые теги `:celery-worker`, `:celery-beat`, `:flower`, `:scraper` пакета
+  `book-scraper` в GHCR остаются, удалить их можно вручную.
+  (3) В `Dockerfile` Poetry закрепляется: `pip install --no-cache-dir poetry==2.5.1` (как в composite action и
+  `poetry.lock`); при обновлении Poetry версию поднимать в обоих местах вручную. Правило и места записаны в
+  `CLAUDE.md` (пункт «Poetry version») и в разделе CI `docs/testing.md`; в README - при переписывании в 9.1.
+  (4) В `.env.example` добавляются `REGISTRY` и `IMAGE_NAME` пустыми, как все остальные ключи (файл - образец, все
+  параметры заполняются своими значениями; в комментарии даётся пример: `ghcr.io` и `<пользователь GitHub>/book-scraper`).
+  **Результат (правки внесены, ждёт прогона в PR):** `Dockerfile` - `poetry==2.5.1`; `docker-compose.yml` - пять
+  строк `image:` на `base:latest` и `heavy:latest`; `.env.example` - пустые `REGISTRY` и `IMAGE_NAME`; `ci-cd.yaml` -
+  job `docker-build` (две сборки с `load: true`, проверка запуска, кэш `scope=base` и `scope=heavy`) и новый
+  `build-and-push` (два `metadata-action`, две сборки, `needs` включает `docker-build`); `CLAUDE.md` и
+  `docs/testing.md` обновлены. Проверено локально: `docker compose config --images` показывает `base:latest` (3
+  сервиса) и `heavy:latest` (2), обе цели собираются с закреплённым Poetry (`base` 496 МБ, `heavy` 1.37 ГБ), проверка
+  запуска из `docker-build` проходит. Не проверено: сам job `docker-build` на GitHub (первый прогон PR),
+  публикация и теги (только после слияния в `main`; после неё сделать пакеты публичными в настройках GHCR, удалить
+  старые теги `:celery-worker`, `:celery-beat`, `:flower`, `:scraper` пакета `book-scraper`); отметить 8.3 `[x]`
+  после этих проверок.
 
 ## Этап 9. README и оформление для портфолио
 
 - [ ] 9.1 Переписать README под реальное состояние (архитектура, три режима запуска, примеры вывода и запросов к БД,
   скриншот Flower); исправить бейдж (`ci-cd.yaml`) и ссылку на отсутствующий `LICENSE`.
+  **Из 8.3:** в README описать образы GHCR (`base` и `heavy`, теги `latest`, `sha-<коммит>`, версия) и короткий
+  раздел для разработчика: Poetry закреплён вручную в `setup-python-poetry/action.yaml` и `Dockerfile`, версия должна
+  совпадать с `poetry.lock` (правило уже есть в `CLAUDE.md` и `docs/testing.md`, README переписывается целиком в 9.1,
+  поэтому текст туда переносится при переписывании).
 
 - [ ] 9.2 Добавить `LICENSE`, короткие команды (`Makefile` или аналог), раздел Roadmap в README.
 

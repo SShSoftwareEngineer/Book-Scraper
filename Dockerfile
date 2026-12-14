@@ -4,6 +4,9 @@
 # Targets used by docker-compose.yml and CI / Цели, которые используют docker-compose.yml и CI:
 #   runtime-base  - Beat, Flower, migrations (no browser) / Beat, Flower, миграции (без браузера)
 #   runtime-heavy - Worker, Scraper (with Chromium) / Worker, Scraper (с Chromium)
+# CI publishes them as ${REGISTRY}/${IMAGE_NAME}/base and ${REGISTRY}/${IMAGE_NAME}/heavy; docker-compose.yml uses the
+# same names for the images it builds. / CI публикует их как ${REGISTRY}/${IMAGE_NAME}/base и
+# ${REGISTRY}/${IMAGE_NAME}/heavy; docker-compose.yml даёт те же имена образам, которые собирает.
 #
 # The image is self-contained: the code lives in /app/src (docker-compose.yml does not mount the project folder), so
 # after a change of the code the image must be rebuilt (`docker compose up -d --build`, the launcher does it).
@@ -29,8 +32,11 @@ FROM python:3.14-slim AS builder
 
 WORKDIR /app
 
-# Install Poetry
-RUN pip install --no-cache-dir poetry
+# Install Poetry (the version is pinned by hand: keep it equal to the version in poetry.lock and in
+# .github/actions/setup-python-poetry/action.yaml)
+# Установка Poetry (версия закреплена вручную: держите её равной версии в poetry.lock и в
+# .github/actions/setup-python-poetry/action.yaml)
+RUN pip install --no-cache-dir poetry==2.5.1
 
 # Copy poetry files
 COPY pyproject.toml poetry.lock* ./

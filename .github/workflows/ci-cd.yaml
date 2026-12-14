@@ -136,10 +136,56 @@ jobs:
         run: poetry run coverage report
 
   # -------------------------------------------------------------
-  # Job 5: Сборка и Публикация Docker Image (Build & Push)
+  # Job 5: Проверка сборки Docker-образов (без публикации): собирает обе цели Dockerfile и запускает быстрые проверки
+  # Кэш сборки общий с build-and-push (по одному scope на цель), поэтому публикация почти целиком идёт из кэша
+  # -------------------------------------------------------------
+  docker-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build base image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runtime-base
+          load: true
+          tags: book-scraper-check:base
+          cache-from: type=gha,scope=base
+          cache-to: type=gha,mode=max,scope=base
+
+      - name: Build heavy image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runtime-heavy
+          load: true
+          tags: book-scraper-check:heavy
+          cache-from: type=gha,scope=heavy
+          cache-to: type=gha,mode=max,scope=heavy
+
+      - name: Smoke test the images
+        run: |
+          for image in base heavy; do
+            docker run --rm "book-scraper-check:$image" book-scraper --help > /dev/null
+            docker run --rm "book-scraper-check:$image" alembic --version
+            test "$(docker run --rm "book-scraper-check:$image" id -u)" != 0
+          done
+          # heavy has the headless Chromium, base has no browser at all
+          docker run --rm book-scraper-check:heavy sh -c 'ls -d /ms-playwright/chromium_headless_shell-*'
+          ! docker run --rm book-scraper-check:base test -d /ms-playwright
+
+  # -------------------------------------------------------------
+  # Job 6: Сборка и Публикация Docker Image (Build & Push)
+  # Два образа: base (runtime-base) и heavy (runtime-heavy) под тегами latest (main), sha-<коммит> и версией release
   # -------------------------------------------------------------
   build-and-push:
-    needs: [ lint, unit, integration, coverage ]
+    needs: [ lint, unit, integration, coverage, docker-build ]
     # Публикуем образы только при пуше в main или при создании Release
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'release'
     runs-on: ubuntu-24.04
@@ -165,56 +211,45 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract Docker metadata (tags, labels)
-        id: meta
+      # Теги: latest (только main/master), sha-<коммит> (каждая публикация), версия (только Release с тегом вида v1.2.3)
+      - name: Extract Docker metadata of the base image
+        id: meta_base
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}/base
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
-            type=semver,pattern={{version}}
             type=sha,format=short
+            type=semver,pattern={{version}}
 
-      - name: Build and push celery-worker
-        uses: docker/build-push-action@v7
+      - name: Extract Docker metadata of the heavy image
+        id: meta_heavy
+        uses: docker/metadata-action@v6
         with:
-          context: .
-          target: runtime-heavy
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:celery-worker
-          push: true
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}/heavy
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
+            type=sha,format=short
+            type=semver,pattern={{version}}
 
-      - name: Build and push celery-beat
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          target: runtime-base
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:celery-beat
-          push: true
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push flower
+      - name: Build and push base (migrate, celery-beat, flower)
         uses: docker/build-push-action@v7
         with:
           context: .
           target: runtime-base
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:flower
           push: true
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta_base.outputs.tags }}
+          labels: ${{ steps.meta_base.outputs.labels }}
+          cache-from: type=gha,scope=base
+          cache-to: type=gha,mode=max,scope=base
 
-      - name: Build and push scraper
+      - name: Build and push heavy (celery-worker, scraper)
         uses: docker/build-push-action@v7
         with:
           context: .
           target: runtime-heavy
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:scraper
           push: true
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta_heavy.outputs.tags }}
+          labels: ${{ steps.meta_heavy.outputs.labels }}
+          cache-from: type=gha,scope=heavy
+          cache-to: type=gha,mode=max,scope=heavy

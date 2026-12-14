@@ -68,6 +68,8 @@ omit = ["*/__main__.py"]
 # Measured 95.28% (unit + integration, branches on) at item 6.3; the threshold is the measured value rounded down,
 # raise it when the coverage grows. Enforced only when the tests run with --cov (the plain `pytest` has no coverage)
 fail_under = 95
+# Two decimals in the report (95.17% instead of 95%), so the margin over the threshold is visible
+precision = 2
 show_missing = true
 skip_empty = true
 exclude_also = ["if __name__ == .__main__.:"]

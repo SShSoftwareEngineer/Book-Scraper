@@ -175,9 +175,12 @@ on `ubuntu-24.04`:
 | `unit` | `pytest --cov` (the unit tests) | no Docker, no Chromium |
 | `integration` | `pytest -m integration --cov` (includes the migration test: upgrade, downgrade, upgrade) | Chromium (installed by the job, cached by the Playwright version) and Docker (preinstalled on the runner; the containers are started by testcontainers, no `services:`) |
 | `coverage` | combines the data files of `unit` and `integration`, writes the table to the job summary and checks `fail_under` from `pyproject.toml` | `unit`, `integration` |
-| `build-and-push` | builds and pushes the four images (only on main/master or a release) | all of the above |
+| `docker-build` | builds both Dockerfile targets without pushing (also on pull requests) and smoke-tests the images: `book-scraper --help`, `alembic --version`, not root, Chromium in `heavy` and no browser in `base` | Docker (preinstalled) |
+| `build-and-push` | builds and pushes the two images `<registry>/<owner>/book-scraper/base` and `/heavy` with the tags `latest` (main/master), `sha-<commit>` and the version of a GitHub Release (only on main/master or a release) | all of the above |
 
-`lint`, `unit` and `integration` run in parallel. The `unit` and `integration` jobs run with `--cov-fail-under=0`
+`lint`, `unit`, `integration` and `docker-build` run in parallel; `docker-build` and `build-and-push` share the build
+cache (one scope per target). The first publication creates the packages as private: make them public once in the
+package settings on GitHub (a workflow cannot do it). The `unit` and `integration` jobs run with `--cov-fail-under=0`
 (neither set covers the code alone) and upload their data files (`.coverage.unit`, `.coverage.integration`, with
 `relative_files = true` in `pyproject.toml`) as artifacts; the single threshold check is in `coverage`. To get the same
 number locally: run both suites with `COVERAGE_FILE=.coverage.unit` / `.coverage.integration`, then
@@ -186,6 +189,10 @@ number locally: run both suites with `COVERAGE_FILE=.coverage.unit` / `.coverage
 The environment of every job is prepared by the composite action `.github/actions/setup-python-poetry` (Python 3.14,
 Poetry 2.5.1, the `.venv` cache keyed by `poetry.lock`, `poetry install`, optionally Chromium). A new push to a pull
 request cancels its previous run.
+
+The Poetry version is pinned by hand: the `version:` of `snok/install-poetry` in that action and `poetry==X` in the
+`builder` stage of the `Dockerfile` must both equal the version in the first line of `poetry.lock`. When Poetry is
+upgraded and `poetry.lock` is regenerated, raise both in the same commit.
 
 `.github/workflows/live.yaml` runs `pytest -m live -rs` every Monday at 06:00 UTC and by hand. It is a separate
 workflow, so a failure (the site changed its markup) never blocks a pull request; GitHub sends an e-mail about it. An
