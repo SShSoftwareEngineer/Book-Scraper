@@ -6,7 +6,7 @@ How to run the tests of the project and what each kind of test needs.
 
 | Suite | Folder | Marker | Run | Needs | Count (approx.) | Time |
 |---|---|---|---|---|---|---|
-| Unit | `tests/unit/` | none | `poetry run pytest` | Python dependencies only | 312 | ~3 s |
+| Unit | `tests/unit/` | none | `poetry run pytest` | Python dependencies only | 322 | ~3 s |
 | Integration | `tests/integration/` | `integration` | `poetry run pytest -m integration` | Chromium for Playwright; Docker (Redis and PostgreSQL in containers) | 46 | ~45 s |
 | Live | `tests/live/` | `live` | `poetry run pytest -m live` | Chromium **and** internet access to books.toscrape.com | 1 | ~6 s |
 
@@ -84,6 +84,7 @@ On a Windows console with the cp1251 code page `pylint` can fail with `UnicodeEn
 | `book_scraper/test_bulk_save_to_db.py` | `bulk_save_to_db`: upsert, newest scrape wins, bad cache entries, database rejections, rollback (cache and connection are stand-ins) |
 | `book_scraper/test_db.py` | `db_connection`: commit, rollback, close |
 | `book_scraper/test_cli.py` | `wait_for_tasks` (fake clock), `evaluate_run`, `check_wait_settings`, `main`, summary of skipped books |
+| `book_scraper/test_compat.py` | the Windows setup (`is_windows`, event loop policy, Celery variable): the system is faked, so both branches are checked on any OS and the coverage does not depend on it |
 | `launcher/test_launcher.py`, `test_docker_run.py`, `test_launcher_tools.py` | the launchers of both run modes (start and stop of services, exit codes, Ctrl+C) and their helpers |
 | `test_alembic_config.py` | `alembic.ini` is ASCII-only |
 | `test_docstring_style.py` | every module, class and function of `src/` has an EN + RU docstring (opening quotes on their own line, no blank lines between sections) and type hints; the checker itself is tested on a compliant and a broken source (rules: `docs/docstring-style.md`) |
