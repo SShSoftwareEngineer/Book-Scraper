@@ -1,5 +1,6 @@
 """
 ${message}
+
 TODO: add the Russian translation of the message
 
 Revision ID: ${up_revision}

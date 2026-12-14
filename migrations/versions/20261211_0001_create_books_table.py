@@ -1,5 +1,6 @@
 """
 create books table
+
 создание таблицы books
 
 Revision ID: 0001
