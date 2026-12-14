@@ -115,8 +115,11 @@ How to run each suite and what it needs: `docs/testing.md` (keep it in sync when
 - The repository is public: never add `.env*`, `*.db`, `*.session` or other confidential data to git.
 
 ## Key facts
-- Code comments and docstrings are bilingual (EN / RU): keep this style, PEP 8, line length 120. Docstrings use Google
-  style: the EN line comes first with the RU line directly under it (no blank line), then Google sections
-  (`Args:`, `Returns:`, `Attributes:`) once, in English. `#` comments follow the same EN-then-RU pair. Samples: item 0.3 of `docs/archive/stage-0-preparation.md`.
+- Code comments and docstrings are bilingual (EN / RU), in `src/` and in `tests/`: keep this style, PEP 8, line length
+  120. Full rules and a sample: `docs/docstring-style.md` (decided in item 7.1). In short: Google style, the opening
+  `"""` is always on its own line, the EN text comes first with the RU text directly under it (no blank line), then one
+  blank line and the Google sections (`Args:`, `Returns:`, `Yields:`, `Raises:`; none between sections, English only,
+  written when there is something to say). A module docstring is only the EN + RU pair. A `#` comment is `# EN / RU`
+  when it fits in one line, otherwise two lines: `# EN`, then `# RU`.
 - Planned next: SQLAlchemy is only a prospective decision (see "Перспективные решения" in `ROADMAP.md`); the DB layer is
   currently raw `psycopg2`.
