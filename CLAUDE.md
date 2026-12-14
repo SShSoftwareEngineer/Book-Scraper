@@ -16,8 +16,8 @@ poetry run pytest -m integration       # integration tests (tests/integration): 
 poetry run pytest -m "not live" --cov   # unit + integration with the coverage report and the threshold (fail_under in pyproject.toml)
 poetry run pytest -m live              # canary on the real site books.toscrape.com (tests/live), skipped when it is unreachable
 poetry run pytest tests/unit/book_scraper/test_bulk_save_to_db.py::test_bulk_save_to_db_skips_invalid_json   # single test
-poetry run pylint .                    # CI runs this on the whole repo
-poetry run mypy .                      # CI runs this too (python_version 3.14)
+poetry run pylint src tests migrations  # CI runs this too
+poetry run mypy src tests migrations    # CI runs this too (python_version 3.14)
 
 cp .env.example .env                   # then fill in values (all keys are empty by default)
 poetry run book-scraper-docker           # Docker: `docker compose up -d --build`, follows the `scraper` logs, exit code of its container, waits for the cache to drain, `docker compose stop` of what it started

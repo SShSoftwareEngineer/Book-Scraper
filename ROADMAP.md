@@ -27,8 +27,14 @@ PostgreSQL) с тремя рабочими способами запуска: л
 
 ## Этап 8. CI/CD
 
-- [ ] 8.1 Исправить lint (pylint только по `src` и `tests`, mypy), убрать установку Playwright из job тестов.
+- [x] 8.1 Исправить lint (pylint только по `src` и `tests`, mypy), убрать установку Playwright из job тестов.
   **Уточнение из 6.2:** unit-job остаётся без Playwright; Chromium ставится только в integration-job (см. 6.3 в `docs/archive/stage-6-tests.md`, 8.2).
+  **Состояние на начало обсуждения:** CI на `main` зелёный, локально `pylint .`, `mypy .`, `poetry check --lock` чистые; пункт - наведение порядка, не срочная починка. Убрать из workflow шаблонный комментарий `# Укажите вашу директорию с кодом`.
+  **Предложения пользователя:**
+  (1) решение пользователя: pylint запускается по `src tests migrations` (`migrations/env.py` остаётся под линтом; `migrations/versions` по-прежнему в `ignore-paths`). Корень проекта в lint-job остаётся установленным (`poetry install` без `--no-root`), иначе pylint не увидит `book_scraper` и `launcher`.
+  (2) решение пользователя: mypy запускается по тому же списку, `src tests migrations` (один набор путей на оба линтера).
+  **Результат:** в `ci-cd.yaml` lint-job запускает `pylint src tests migrations` и `mypy src tests migrations`, шаблонный комментарий удалён, из job `test` убран шаг `playwright install`. Локально: pylint 10.00/10, mypy без замечаний (46 файлов), 312 unit-тестов проходят. Команды обновлены в `CLAUDE.md` и `docs/testing.md`. (3) решение пользователя: версия Poetry в обоих jobs закреплена (`2.5.1`, как в шапке `poetry.lock`) вместо `latest`; при обновлении Poetry версию в workflow поднимать вручную. Незакреплённый `pip install poetry` в `Dockerfile` относится к 8.3.
+  **Передано в 8.2:** в job `test` не включён `virtualenvs-in-project`, поэтому кэш `.venv` ничего не хранит; нужен ли параллельный запуск lint и test (сейчас `needs: lint`).
 
 - [ ] 8.2 Тесты в CI (Redis и Postgres поднимает `testcontainers` внутри тестов, а не `services:`, см. 6.3 в `docs/archive/stage-6-tests.md`), покрытие, проверка миграций (`upgrade`, `downgrade`, `upgrade`; перенесено из 4.4, см. `docs/archive/stage-4-alembic.md`), кэш зависимостей.
   **Перенесено из 6.2:** integration-job ставит Chromium (`playwright install chromium`, желательно с кэшем); тест с

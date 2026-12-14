@@ -62,8 +62,8 @@ tests only (and not unit + integration). To run several kinds together use an ex
 Static checks that CI runs as well:
 
 ```powershell
-poetry run pylint .
-poetry run mypy .
+poetry run pylint src tests migrations
+poetry run mypy src tests migrations
 ```
 
 On a Windows console with the cp1251 code page `pylint` can fail with `UnicodeEncodeError` when a message contains the
@@ -166,9 +166,10 @@ tests/
 
 ## CI
 
-At the moment CI (`.github/workflows/ci-cd.yaml`) runs lint (pylint, mypy) and then plain `pytest`, i.e. the unit tests
-only. Running the integration tests (Docker and Chromium on the runner), the coverage threshold (`--cov`) and the live
-test on a schedule are planned in items 8.1-8.2 of `ROADMAP.md`.
+At the moment CI (`.github/workflows/ci-cd.yaml`) runs lint (`pylint` and `mypy` on `src tests migrations`,
+`poetry check --lock`) and then plain `pytest`, i.e. the unit tests only (no Chromium is installed for them). Running
+the integration tests (Docker and Chromium on the runner), the coverage threshold (`--cov`) and the live test on a
+schedule are planned in item 8.2 of `ROADMAP.md`.
 
 ## Troubleshooting
 
