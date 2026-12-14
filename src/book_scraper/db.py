@@ -30,6 +30,7 @@ def db_connection() -> Iterator[Connection]:
         connection: Open psycopg2 connection
     Raises:
         psycopg2.DatabaseError: If the connection, the work or the commit fails (the transaction is rolled back)
+        BaseException: Any error raised inside the `with` block is passed on after the rollback
     """
     connection = psycopg2.connect(
         dbname=db_settings.name, host=db_settings.host, port=db_settings.port,
