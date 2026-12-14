@@ -1,0 +1,62 @@
+# Подготовка окружения для jobs: Python, Poetry, кэш .venv, зависимости (и, по запросу, Chromium для Playwright)
+# Environment setup for the jobs: Python, Poetry, the .venv cache, dependencies (and Chromium for Playwright on request)
+name: Set up Python and Poetry
+description: Installs Python and Poetry, restores the .venv cache, runs `poetry install`, optionally installs Chromium
+
+inputs:
+  chromium:
+    description: Install Chromium for Playwright (with the system packages); the browser is cached by Playwright version
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      id: python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.14'
+
+    - name: Install Poetry
+      uses: snok/install-poetry@v1
+      with:
+        version: 2.5.1
+        virtualenvs-create: true
+        virtualenvs-in-project: true
+
+    - name: Cache Poetry venv
+      uses: actions/cache@v5
+      with:
+        path: .venv
+        key: ${{ runner.os }}-py${{ steps.python.outputs.python-version }}-poetry-${{ hashFiles('poetry.lock') }}
+
+    - name: Install dependencies
+      shell: bash
+      run: poetry install --no-interaction
+
+    - name: Get Playwright version
+      id: playwright
+      if: inputs.chromium == 'true'
+      shell: bash
+      run: echo "version=$(poetry run python -c 'import importlib.metadata as m; print(m.version("playwright"))')" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Playwright browsers
+      id: playwright-cache
+      if: inputs.chromium == 'true'
+      uses: actions/cache@v5
+      with:
+        path: ~/.cache/ms-playwright
+        key: ${{ runner.os }}-playwright-${{ steps.playwright.outputs.version }}
+
+    # Cache miss: download the browser and install the system packages
+    - name: Install Chromium
+      if: inputs.chromium == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: poetry run playwright install --with-deps chromium
+
+    # Cache hit: the browser is there, only the system packages (not cached) are needed
+    - name: Install Chromium system packages
+      if: inputs.chromium == 'true' && steps.playwright-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: poetry run playwright install-deps chromium

@@ -46,6 +46,32 @@ PostgreSQL) с тремя рабочими способами запуска: л
   **Результат 6.3 для этого пункта:** порог `fail_under = 95` уже в `pyproject.toml` (достаточно `pytest --cov`); unit-job не
   требует ни Docker, ни Chromium; integration-job требует оба (контейнеры поднимает `testcontainers`, `services:` не
   нужны); после первого прогона на Linux сверить измеренное покрытие с порогом (см. результат 6.3 в `docs/archive/stage-6-tests.md`).
+  **Решения пользователя:**
+  (1) Структура и покрытие: jobs `unit` (`pytest --cov`) и `integration` (`pytest -m integration --cov`) пишут свои
+  файлы покрытия (с `--cov-fail-under=0`: порог на неполном наборе не проверяется) и загружают их как artifacts; третий job `coverage` объединяет их (`coverage combine`), проверяет
+  порог `fail_under` и пишет таблицу в Job Summary; в конфиг coverage добавляется `relative_files = true`.
+  (2) Порядок: `lint`, `unit`, `integration` идут параллельно; `coverage` ждёт `unit` и `integration`;
+  `build-and-push` ждёт все четыре. В каждый job добавляется `timeout-minutes`, в workflow - `concurrency` с отменой
+  устаревших прогонов одной ветки.
+  (3) Кэш: `.venv` (по `poetry.lock` и версии Python), браузер Playwright (`~/.cache/ms-playwright` по версии Playwright;
+  при попадании в кэш - только `playwright install-deps chromium`); образы Docker не кэшируются; подготовка окружения
+  (Python, Poetry 2.5.1, кэш, `poetry install`) выносится в composite action `.github/actions/setup-python-poetry`.
+  (4) Live-тест: отдельный workflow `.github/workflows/live.yaml` (не блокирует PR и не смешивается с основным CI),
+  запуск по расписанию раз в неделю (понедельник, 06:00 UTC) и вручную (`workflow_dispatch`); команда
+  `pytest -m live -rs` (причины пропусков видны в логе); автоматическое создание issue при падении не делаем.
+  (5) Порог покрытия: сначала замерить на Linux в первом прогоне CI (`coverage` job), при тесном запасе снизить
+  `fail_under` отдельным коммитом. Тесты на `_compat.py` (подмена `platform.system()`) сейчас не делаем: на Linux
+  `_compat.py` строки 38-41 и 50 не выполняются, из-за этого покрытие там ниже, чем на Windows (замер 95.28%).
+  **Результат:** создан composite action `.github/actions/setup-python-poetry` (Python 3.14, Poetry 2.5.1, кэш `.venv`
+  по `poetry.lock` и версии Python, `poetry install`, вход `chromium` - браузер кэшируется по версии Playwright);
+  `ci-cd.yaml` переписан: `lint`, `unit`, `integration` параллельно, `coverage` (combine, таблица в Job Summary, порог),
+  `build-and-push` ждёт все четыре; добавлены `timeout-minutes`, `concurrency` (отмена только для pull request) и
+  `permissions: contents: read`; создан `live.yaml`; в `pyproject.toml` добавлен `relative_files = true`. Проверено
+  локально: unit 312 тестов, integration 46, `coverage combine` объединил оба файла, итог 95%, порог проходит;
+  integration отдельно даёт 46%, поэтому `--cov-fail-under=0` в `unit` и `integration` нужен. На Windows непокрыты ветки
+  `_compat.py` для не-Windows (строка 29, `49->exit`), на Linux будут непокрыты строки 38-41 и 50: запас порога на
+  Linux покажет первый прогон. Не проверено: сам workflow на GitHub (YAML-проверка `actionlint` в Docker не
+  выполнена: запуск был отклонён), нужен первый прогон на PR.
 
 - [ ] 8.3 Сборка и публикация Docker-образов: проверить после реструктуризации.
 

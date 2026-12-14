@@ -166,10 +166,31 @@ tests/
 
 ## CI
 
-At the moment CI (`.github/workflows/ci-cd.yaml`) runs lint (`pylint` and `mypy` on `src tests migrations`,
-`poetry check --lock`) and then plain `pytest`, i.e. the unit tests only (no Chromium is installed for them). Running
-the integration tests (Docker and Chromium on the runner), the coverage threshold (`--cov`) and the live test on a
-schedule are planned in item 8.2 of `ROADMAP.md`.
+`.github/workflows/ci-cd.yaml` (on push and pull request to main/master/develop, on a release, by hand) runs these jobs
+on `ubuntu-24.04`:
+
+| Job | What it does | Needs |
+|---|---|---|
+| `lint` | `poetry check --lock`, `pylint` and `mypy` on `src tests migrations` | - |
+| `unit` | `pytest --cov` (the unit tests) | no Docker, no Chromium |
+| `integration` | `pytest -m integration --cov` (includes the migration test: upgrade, downgrade, upgrade) | Chromium (installed by the job, cached by the Playwright version) and Docker (preinstalled on the runner; the containers are started by testcontainers, no `services:`) |
+| `coverage` | combines the data files of `unit` and `integration`, writes the table to the job summary and checks `fail_under` from `pyproject.toml` | `unit`, `integration` |
+| `build-and-push` | builds and pushes the four images (only on main/master or a release) | all of the above |
+
+`lint`, `unit` and `integration` run in parallel. The `unit` and `integration` jobs run with `--cov-fail-under=0`
+(neither set covers the code alone) and upload their data files (`.coverage.unit`, `.coverage.integration`, with
+`relative_files = true` in `pyproject.toml`) as artifacts; the single threshold check is in `coverage`. To get the same
+number locally: run both suites with `COVERAGE_FILE=.coverage.unit` / `.coverage.integration`, then
+`poetry run coverage combine` and `poetry run coverage report`.
+
+The environment of every job is prepared by the composite action `.github/actions/setup-python-poetry` (Python 3.14,
+Poetry 2.5.1, the `.venv` cache keyed by `poetry.lock`, `poetry install`, optionally Chromium). A new push to a pull
+request cancels its previous run.
+
+`.github/workflows/live.yaml` runs `pytest -m live -rs` every Monday at 06:00 UTC and by hand. It is a separate
+workflow, so a failure (the site changed its markup) never blocks a pull request; GitHub sends an e-mail about it. An
+unreachable site only skips the test (the reason is in the log). GitHub switches scheduled workflows off after 60 days
+without activity in the repository.
 
 ## Troubleshooting
 

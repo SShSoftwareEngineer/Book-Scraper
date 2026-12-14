@@ -10,6 +10,15 @@ on:
   release:
     types: [ published ]
 
+# Новый push в PR отменяет устаревший прогон; прогоны main/release не отменяются (они публикуют образы)
+# A new push to a PR cancels the outdated run; runs of main/release are never cancelled (they publish the images)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
@@ -20,32 +29,13 @@ jobs:
   # -------------------------------------------------------------
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          version: 2.5.1
-          virtualenvs-create: true
-          virtualenvs-in-project: true
-
-      - name: Cache Poetry venv
-        uses: actions/cache@v5
-        with:
-          path: .venv
-          key: ${{ runner.os }}-poetry-${{ hashFiles('**/poetry.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-poetry-
-
-      - name: Install dependencies
-        run: poetry install --no-interaction
+      - name: Set up Python and Poetry
+        uses: ./.github/actions/setup-python-poetry
 
       - name: Check Poetry lock
         run: poetry check --lock
@@ -57,45 +47,103 @@ jobs:
         run: poetry run mypy src tests migrations
 
   # -------------------------------------------------------------
-  # Job 2: Запуск Unit-тестов (Test)
+  # Job 2: Unit-тесты (без Docker и Chromium)
+  # Порог покрытия здесь не проверяется: его проверяет job coverage по объединённым данным
   # -------------------------------------------------------------
-  test:
-    needs: lint
+  unit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: Set up Python and Poetry
+        uses: ./.github/actions/setup-python-poetry
+
+      - name: Run unit tests with coverage
+        env:
+          COVERAGE_FILE: .coverage.unit
+        run: poetry run pytest --cov --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@v7
         with:
-          python-version: '3.14'
-
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          version: 2.5.1
-
-      - name: Cache Poetry venv
-        uses: actions/cache@v5
-        with:
-          path: .venv
-          key: ${{ runner.os }}-poetry-${{ hashFiles('**/poetry.lock') }}
-
-      - name: Install dependencies
-        run: poetry install --no-interaction
-
-      - name: Run Pytest
-        run: poetry run pytest
+          name: coverage-unit
+          path: .coverage.unit
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   # -------------------------------------------------------------
-  # Job 3: Сборка и Публикация Docker Image (Build & Push)
+  # Job 3: Integration-тесты (Chromium на раннере, Redis и PostgreSQL поднимает testcontainers)
+  # Тест миграций (upgrade, downgrade, upgrade) входит в этот набор
+  # -------------------------------------------------------------
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python, Poetry and Chromium
+        uses: ./.github/actions/setup-python-poetry
+        with:
+          chromium: 'true'
+
+      - name: Run integration tests with coverage
+        env:
+          COVERAGE_FILE: .coverage.integration
+        run: poetry run pytest -m integration --cov --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-integration
+          path: .coverage.integration
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  # -------------------------------------------------------------
+  # Job 4: Сквозное покрытие unit + integration и проверка порога fail_under из pyproject.toml
+  # -------------------------------------------------------------
+  coverage:
+    needs: [ unit, integration ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python and Poetry
+        uses: ./.github/actions/setup-python-poetry
+
+      - name: Download coverage data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+
+      - name: Combine coverage data
+        run: poetry run coverage combine
+
+      - name: Write the coverage table to the job summary
+        run: |
+          echo "## Coverage (unit + integration)" >> "$GITHUB_STEP_SUMMARY"
+          poetry run coverage report --format=markdown --fail-under=0 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the coverage threshold
+        run: poetry run coverage report
+
+  # -------------------------------------------------------------
+  # Job 5: Сборка и Публикация Docker Image (Build & Push)
   # -------------------------------------------------------------
   build-and-push:
-    needs: test
+    needs: [ lint, unit, integration, coverage ]
     # Публикуем образы только при пуше в main или при создании Release
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'release'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
