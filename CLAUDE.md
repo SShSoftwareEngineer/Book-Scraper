@@ -116,7 +116,7 @@ How to run each suite and what it needs: `docs/testing.md` (keep it in sync when
 
 ## Key facts
 - Code comments and docstrings are bilingual (EN / RU), in `src/` and in `tests/`: keep this style, PEP 8, line length
-  120. Full rules and a sample: `docs/docstring-style.md` (decided in item 7.1). In short: Google style, the opening
+  120. Full rules and a sample: `docs/docstring-style.md` (decided in item 7.1 of `docs/archive/stage-7-docstrings.md`). In short: Google style, the opening
   `"""` is always on its own line, the EN text comes first with the RU text directly under it (no blank line), then one
   blank line and the Google sections (`Args:`, `Returns:`, `Yields:`, `Raises:`; none between sections, English only,
   written when there is something to say). A module docstring is only the EN + RU pair. A `#` comment is `# EN / RU`

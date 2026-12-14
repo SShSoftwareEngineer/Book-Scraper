@@ -2,8 +2,8 @@
 Style test: every module, class and function of the application code has a bilingual docstring and type hints
 Тест стиля: у каждого модуля, класса и функции кода приложения есть двуязычный docstring и аннотации типов
 
-The rules are described in docs/docstring-style.md (item 7.2 of ROADMAP.md).
-Правила описаны в docs/docstring-style.md (пункт 7.2 в ROADMAP.md).
+The rules are described in docs/docstring-style.md (item 7.2 of docs/archive/stage-7-docstrings.md).
+Правила описаны в docs/docstring-style.md (пункт 7.2 в docs/archive/stage-7-docstrings.md).
 """
 
 import ast

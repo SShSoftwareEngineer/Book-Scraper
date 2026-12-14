@@ -94,8 +94,8 @@ ignore-paths = [
 [tool.pylint.typecheck]
 ignored-modules = ["alembic.context", "alembic.op", "psycopg2.errors"]
 
-# Consistency only: a section that exists must match the code, a missing section is not an error (item 7.2 of ROADMAP.md)
-# Только согласованность: существующая секция должна соответствовать коду, отсутствие секции не ошибка (пункт 7.2)
+# Consistency only: a section that exists must match the code, a missing section is not an error (item 7.2 of docs/archive/stage-7-docstrings.md)
+# Только согласованность: существующая секция должна соответствовать коду, отсутствие секции не ошибка (пункт 7.2 в docs/archive/stage-7-docstrings.md)
 [tool.pylint.parameter_documentation]
 accept-no-param-doc = true
 accept-no-raise-doc = true
