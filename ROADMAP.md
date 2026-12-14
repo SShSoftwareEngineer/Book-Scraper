@@ -78,6 +78,10 @@ PostgreSQL) с тремя рабочими способами запуска: л
   Пачка 3 (`tests/unit/`) сделана: docstring, комментарии и аннотации во всех 14 файлах, 291 тест, `pylint`, `mypy`
   чисто; AST отличается от `HEAD` только новыми импортами для аннотаций, `def run[T]` (только типы), тремя вызовами
   `FakePage(...)`, вынесенными в локальные переменные в `test_parsers.py`, и `pass` в `FakeRedis.__init__`.
+  Пачка 4 (`tests/integration/`, `tests/live/`, `tests/conftest.py`) сделана: 291 unit-тест, 46 integration, 1 live,
+  `pylint`, `mypy` чисто; AST отличается от `HEAD` только новыми импортами. Осталось по решению (5): расширение
+  `pylint.extensions.docparams`, `disallow_untyped_defs` для `book_scraper` и `launcher`, тест
+  `tests/unit/test_docstring_style.py`.
   Состояние на начало этапа: `src/` - 6 определений без docstring, 24 без русской части, 9 без полных аннотаций;
   `tests/` - около 390 docstring без русской части.
 

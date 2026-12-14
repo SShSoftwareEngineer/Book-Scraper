@@ -34,13 +34,32 @@ def fixture_run_in_browser() -> Callable[..., Any]:
     """
 
     def run_in_browser(action: Callable[[Page], Awaitable[Any]], pages: Mapping[str, Served] | None = None) -> Any:
+        """
+        Start Chromium, run `action` on a fresh page and close the browser
+        Запускает Chromium, выполняет `action` на новой странице и закрывает браузер
+
+        Args:
+            action: Async function that gets the page and returns the result of the test
+            pages: Pages to serve by the full URL (the network is not used when it is given)
+        Returns:
+            The value returned by `action`
+        """
+
         async def scenario() -> Any:
+            """
+            Run the action inside Playwright and always close the browser
+            Выполняет действие внутри Playwright и всегда закрывает браузер
+            """
             async with async_playwright() as playwright:
                 browser = await playwright.chromium.launch(headless=True, args=['--disable-dev-shm-usage'])
                 try:
                     page = await browser.new_page()
                     if pages is not None:
                         async def serve(route: Route) -> None:
+                            """
+                            Answer a request from `pages` (404 for an unknown url)
+                            Отвечает на запрос из `pages` (для неизвестного url - 404)
+                            """
                             status, body = pages.get(route.request.url, (404, 'not found'))
                             await route.fulfill(status=status, body=body, content_type='text/html; charset=utf-8')
 
@@ -56,17 +75,25 @@ def fixture_run_in_browser() -> Callable[..., Any]:
 
 @pytest.fixture(name='now')
 def fixture_now() -> datetime:
-    """ The fixed moment used as the default `scraped_at` of the sample books. """
+    """
+    The fixed moment used as the default `scraped_at` of the sample books
+    Фиксированный момент, используемый как `scraped_at` образцов книг по умолчанию
+    """
     return NOW
 
 
 @pytest.fixture(name='make_book_model')
 def fixture_make_book_model() -> Callable[..., Book]:
-    """ Factory of valid sample `Book` objects. """
+    """
+    Factory of valid sample `Book` objects
+    Фабрика корректных образцов `Book`
+    """
 
-    def make_book_model(title='Book', url='https://example.test/book', scraped_at=NOW) -> Book:
+    def make_book_model(title: str = 'Book', url: str = 'https://example.test/book',
+                        scraped_at: datetime = NOW) -> Book:
         """
-        Create a valid sample `Book`.
+        Create a valid sample `Book`
+        Создаёт корректный образец `Book`
 
         Args:
             title (str, optional): The title of the book. Defaults to 'Book'.
@@ -87,11 +114,15 @@ def fixture_make_book_model() -> Callable[..., Book]:
 
 @pytest.fixture(name='make_book')
 def fixture_make_book(make_book_model: Callable[..., Book]) -> Callable[..., str]:
-    """ Factory of sample books as the JSON string that `parse_book` stores in the cache. """
+    """
+    Factory of sample books as the JSON string that `parse_book` stores in the cache
+    Фабрика образцов книг в виде JSON-строки, которую `parse_book` кладёт в кэш
+    """
 
-    def make_book(title='Book', url='https://example.test/book', scraped_at=NOW) -> str:
+    def make_book(title: str = 'Book', url: str = 'https://example.test/book', scraped_at: datetime = NOW) -> str:
         """
-        Create a sample book as the JSON string that `parse_book` stores in the cache.
+        Create a sample book as the JSON string that `parse_book` stores in the cache
+        Создаёт образец книги в виде JSON-строки, которую `parse_book` кладёт в кэш
 
         Returns:
             str: JSON of a valid `Book` (arguments as in `make_book_model`).

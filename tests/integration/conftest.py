@@ -75,7 +75,8 @@ class Server:
     port: int
 
 
-def start_container(create: Callable[[], Any], image: str) -> tuple[Any, Server]:  # pylint: disable=inconsistent-return-statements
+def start_container(  # pylint: disable=inconsistent-return-statements
+        create: Callable[[], Any], image: str) -> tuple[Any, Server]:
     """
     Create and start a container and return it with its address; fail the test with a clear message if Docker
     cannot do it (not installed, not running, no access, the image cannot be pulled)
@@ -85,7 +86,6 @@ def start_container(create: Callable[[], Any], image: str) -> tuple[Any, Server]
     Args:
         create: Function that makes the testcontainers container object (it already talks to Docker)
         image: Image name for the message
-
     Returns:
         tuple[Any, Server]: The started container and the host and mapped port of its service
     """
@@ -103,21 +103,34 @@ class Database:
     Небольшой помощник над одной базой тестового PostgreSQL: готовые соединения и запросы для проверок
     """
 
-    def __init__(self, server: Server, name: str):
-        """ Remember where the database is. """
+    def __init__(self, server: Server, name: str) -> None:
+        """
+        Remember where the database is
+        Запоминает, где находится база
+
+        Args:
+            server: Address of the PostgreSQL container
+            name: Name of the database on that server
+        """
         self.server = server
         self.name = name
 
-    def connect(self, dbname: str | None = None, autocommit: bool = False):
-        """ Open a new connection (to another database of the same server if `dbname` is given). """
+    def connect(self, dbname: str | None = None, autocommit: bool = False) -> psycopg2.extensions.connection:
+        """
+        Open a new connection (to another database of the same server if `dbname` is given)
+        Открывает новое соединение (с другой базой того же сервера, если задан `dbname`)
+        """
         connection = psycopg2.connect(host=self.server.host, port=self.server.port, user=DB_USER,
                                       password=DB_PASSWORD, dbname=dbname or self.name)
         if autocommit:
             connection.set_isolation_level(ISOLATION_LEVEL_AUTOCOMMIT)
         return connection
 
-    def rows(self, sql: str, params: tuple = ()) -> list[tuple]:
-        """ Run a query in its own connection and return all the rows. """
+    def rows(self, sql: str, params: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
+        """
+        Run a query in its own connection and return all the rows
+        Выполняет запрос в отдельном соединении и возвращает все строки
+        """
         connection = self.connect()
         try:
             with connection.cursor() as cursor:
@@ -126,8 +139,11 @@ class Database:
         finally:
             connection.close()
 
-    def execute(self, sql: str, params: tuple = ()) -> None:
-        """ Run a statement in its own connection and commit it. """
+    def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
+        """
+        Run a statement in its own connection and commit it
+        Выполняет команду в отдельном соединении и фиксирует её
+        """
         connection = self.connect(autocommit=True)
         try:
             with connection.cursor() as cursor:
@@ -135,10 +151,12 @@ class Database:
         finally:
             connection.close()
 
-    def migrate(self, *alembic_args: str) -> subprocess.CompletedProcess:
+    def migrate(self, *alembic_args: str) -> subprocess.CompletedProcess[str]:
         """
         Run `alembic <args>` (e.g. `upgrade head`) against this database in a separate process, as the launcher and the
         `migrate` service do; the connection settings are passed through the environment.
+        Запускает `alembic <args>` (например, `upgrade head`) для этой базы в отдельном процессе, как лаунчер и
+        сервис `migrate`; параметры подключения передаются через переменные окружения.
         """
         env = {**os.environ, 'DB_HOST': self.server.host, 'DB_PORT': str(self.server.port), 'DB_NAME': self.name,
                'DB_USER': DB_USER, 'DB_PASSWORD': DB_PASSWORD}
@@ -148,7 +166,10 @@ class Database:
 
 @pytest.fixture(scope='session', name='postgres_server')
 def fixture_postgres_server() -> Iterator[Server]:
-    """ PostgreSQL in a container for the whole session (started on the first request). """
+    """
+    PostgreSQL in a container for the whole session (started on the first request)
+    PostgreSQL в контейнере на всю сессию (запускается при первом запросе)
+    """
     container, server = start_container(
         lambda: PostgresContainer(POSTGRES_IMAGE, username=DB_USER, password=DB_PASSWORD, dbname=DB_NAME),
         POSTGRES_IMAGE)
@@ -160,7 +181,10 @@ def fixture_postgres_server() -> Iterator[Server]:
 
 @pytest.fixture(scope='session', name='redis_server')
 def fixture_redis_server() -> Iterator[Server]:
-    """ Redis in a container for the whole session (started on the first request). """
+    """
+    Redis in a container for the whole session (started on the first request)
+    Redis в контейнере на всю сессию (запускается при первом запросе)
+    """
     container, server = start_container(lambda: RedisContainer(REDIS_IMAGE), REDIS_IMAGE)
     try:
         yield server
@@ -170,7 +194,10 @@ def fixture_redis_server() -> Iterator[Server]:
 
 @pytest.fixture(scope='session', name='migrated_database')
 def fixture_migrated_database(postgres_server: Server) -> Database:
-    """ The main test database with the schema created by `alembic upgrade head` (once per session). """
+    """
+    The main test database with the schema created by `alembic upgrade head` (once per session)
+    Основная тестовая база со схемой, созданной `alembic upgrade head` (один раз на сессию)
+    """
     database = Database(postgres_server, DB_NAME)
     result = database.migrate('upgrade', 'head')
     assert result.returncode == 0, result.stderr
@@ -178,7 +205,10 @@ def fixture_migrated_database(postgres_server: Server) -> Database:
 
 
 def point_db_settings_at(monkeypatch: pytest.MonkeyPatch, database: Database) -> None:
-    """ Make the application connect to the given test database. """
+    """
+    Make the application connect to the given test database
+    Заставляет приложение подключаться к указанной тестовой базе
+    """
     for attr, value in (('host', database.server.host), ('port', database.server.port), ('name', database.name),
                         ('user', DB_USER), ('password', DB_PASSWORD)):
         monkeypatch.setattr(db_settings, attr, value)
@@ -186,7 +216,10 @@ def point_db_settings_at(monkeypatch: pytest.MonkeyPatch, database: Database) ->
 
 @pytest.fixture(name='database')
 def fixture_database(monkeypatch: pytest.MonkeyPatch, migrated_database: Database) -> Database:
-    """ The test database for one test: the application is pointed at it and the `books` table is empty. """
+    """
+    The test database for one test: the application is pointed at it and the `books` table is empty
+    Тестовая база для одного теста: приложение направлено на неё, таблица `books` пуста
+    """
     point_db_settings_at(monkeypatch, migrated_database)
     migrated_database.execute('TRUNCATE books RESTART IDENTITY')
     return migrated_database
@@ -194,7 +227,10 @@ def fixture_database(monkeypatch: pytest.MonkeyPatch, migrated_database: Databas
 
 @pytest.fixture(name='empty_database')
 def fixture_empty_database(monkeypatch: pytest.MonkeyPatch, postgres_server: Server) -> Iterator[Database]:
-    """ A brand new database without any table (for the tests of the migrations), dropped after the test. """
+    """
+    A brand new database without any table (for the tests of the migrations), dropped after the test
+    Совершенно новая база без таблиц (для тестов миграций), удаляется после теста
+    """
     name = f'migrations_{uuid.uuid4().hex[:8]}'
     database = Database(postgres_server, name)
     admin = Database(postgres_server, DB_NAME)
@@ -208,7 +244,10 @@ def fixture_empty_database(monkeypatch: pytest.MonkeyPatch, postgres_server: Ser
 
 @pytest.fixture(name='redis_cache')
 def fixture_redis_cache(monkeypatch: pytest.MonkeyPatch, redis_server: Server) -> Iterator[redis.Redis]:
-    """ The book cache of one test: an empty Redis database, used by the tasks instead of the default client. """
+    """
+    The book cache of one test: an empty Redis database, used by the tasks instead of the default client
+    Кэш книг одного теста: пустая база Redis, которую задачи используют вместо клиента по умолчанию
+    """
     client = redis.Redis(  # type: ignore[call-arg]
         host=redis_server.host, port=redis_server.port, db=redis_settings.cache_db, decode_responses=True)
     client.flushdb()
@@ -221,18 +260,27 @@ def fixture_redis_cache(monkeypatch: pytest.MonkeyPatch, redis_server: Server) -
 
 @pytest.fixture(name='eager_celery')
 def fixture_eager_celery(monkeypatch: pytest.MonkeyPatch) -> None:
-    """ Run the Celery tasks in this process (`.delay()` executes at once, no broker, errors are raised). """
+    """
+    Run the Celery tasks in this process (`.delay()` executes at once, no broker, errors are raised)
+    Выполняет задачи Celery в этом процессе (`.delay()` срабатывает сразу, брокера нет, ошибки пробрасываются)
+    """
     monkeypatch.setattr(app.conf, 'task_always_eager', True)
     monkeypatch.setattr(app.conf, 'task_eager_propagates', True)
 
 
 @pytest.fixture(name='insert_book')
 def fixture_insert_book(database: Database) -> Callable[..., None]:
-    """ Factory that puts a valid book row into the test database (for the tests that need existing data). """
+    """
+    Factory that puts a valid book row into the test database (for the tests that need existing data)
+    Фабрика, которая кладёт корректную строку книги в тестовую базу (для тестов, которым нужны готовые данные)
+    """
 
     def insert_book(url: str = 'https://example.test/book', title: str = 'Old title',
                     scraped_at: str = '2026-01-01') -> None:
-        """ Insert one row with valid values of every column. """
+        """
+        Insert one row with valid values of every column
+        Вставляет одну строку с корректными значениями всех столбцов
+        """
         database.execute(
             'INSERT INTO books (title, category, price, currency, rating, available, description, upc, product_type, '
             'price_excl_tax, price_incl_tax, tax, reviews_count, url, scraped_at) '
