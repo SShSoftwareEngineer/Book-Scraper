@@ -33,10 +33,8 @@ def parse_price(text: str) -> tuple[Decimal, str]:
 
     Args:
         text: Raw price text, e.g. '£51.77'
-
     Returns:
         tuple[Decimal, str]: Amount and currency code, e.g. (Decimal('51.77'), 'GBP')
-
     Raises:
         ValueError: If the format or the currency symbol is unknown
     """
@@ -56,10 +54,8 @@ def parse_rating(text: str) -> int:
 
     Args:
         text: Rating word, 'One'..'Five'
-
     Returns:
         int: Rating from 1 to 5
-
     Raises:
         ValueError: If the word is not a known rating
     """
@@ -76,10 +72,8 @@ def parse_available(text: str) -> int:
 
     Args:
         text: Raw availability text, e.g. 'In stock (22 available)'
-
     Returns:
         int: Number of available copies
-
     Raises:
         ValueError: If the text contains no count
     """
@@ -96,10 +90,8 @@ def parse_count(text: str) -> int:
 
     Args:
         text: Raw count text, e.g. '0'
-
     Returns:
         int: The count
-
     Raises:
         ValueError: If the text is not a non-negative integer
     """
@@ -147,10 +139,8 @@ def parse_product_info(info: dict[str, str]) -> ProductInfo:
 
     Args:
         info: Raw table, header -> value
-
     Returns:
         ProductInfo: Typed table
-
     Raises:
         ValueError: If an expected row is missing, a value has an unexpected format or the amounts have
             different currencies
@@ -297,7 +287,6 @@ def explain_invalid_book(error: ValidationError) -> tuple[str, str]:
 
     Args:
         error: Error of Book.model_validate_json
-
     Returns:
         tuple[str, str]: KIND_INVALID_JSON or KIND_INVALID_BOOK and the details
     """

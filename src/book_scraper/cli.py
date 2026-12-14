@@ -91,7 +91,6 @@ def unique_urls(listings: list[ListingResult]) -> tuple[list[str], int]:
 
     Args:
         listings: Crawl results
-
     Returns:
         tuple[list[str], int]: Unique URLs and the number of removed duplicates
     """
@@ -157,7 +156,6 @@ def short_error(error: object, limit: int = 300) -> str:
     Args:
         error: Error or any object with the error text
         limit: Maximum length of the result
-
     Returns:
         str: One-line text, cut with '...' if it is longer than `limit`
     """
@@ -190,7 +188,6 @@ def wait_for_tasks(
         what: Name of the tasks for log messages
         sleep: Pause function (replaced in tests)
         clock: Monotonic clock (replaced in tests)
-
     Returns:
         WaitResult: Counts of successful, failed and unfinished tasks
     """
@@ -276,7 +273,6 @@ def summarize_skipped(skipped: list[SkippedBook]) -> str:
 
     Args:
         skipped: Skipped books
-
     Returns:
         str: Counts of the books by the kind of the reason
     """
@@ -342,7 +338,6 @@ def evaluate_run(listings: list[ListingResult], parsing: WaitResult, saved: Save
         listings: Crawl results
         parsing: Result of waiting for the parsing tasks
         saved: Result of `flush_cache_to_db`
-
     Returns:
         tuple[int, list[str]]: Exit code and the reasons why it is not EXIT_OK
     """

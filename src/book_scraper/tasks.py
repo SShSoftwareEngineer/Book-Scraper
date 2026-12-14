@@ -136,10 +136,8 @@ async def scrape_book_with_browser(url: str) -> Book:
 
     Args:
         url: Book URL to parse
-
     Returns:
         Book: Parsed book
-
     Raises:
         PermanentScrapeError: If the page does not exist or has unexpected data (the task is not retried)
         Exception: Any other error (the task is retried)
@@ -171,10 +169,8 @@ def parse_book(self: Task, url: str) -> str | None:
     Args:
         self: Celery task instance
         url: Book URL to parse
-
     Returns:
         str | None: Task ID (used as cache key); None only outside a running task
-
     Raises:
         TemporaryScrapeError: If the attempt did not finish within TASK_TIMEOUT (the task is retried)
     """
@@ -224,7 +220,6 @@ def book_row(book: Book) -> tuple[Any, ...]:
 
     Args:
         book: Book to write
-
     Returns:
         tuple[Any, ...]: Values of the columns
     """
@@ -244,7 +239,6 @@ def newest_book_per_url(books: list[Book]) -> list[Book]:
 
     Args:
         books: Books of one batch, may contain several scrapes of the same url
-
     Returns:
         list[Book]: One book per url, sorted by url
     """
@@ -281,7 +275,6 @@ def entry_url(book_json: str | bytes) -> str | None:
 
     Args:
         book_json: Raw cache entry
-
     Returns:
         str | None: The url field of the entry, None if the entry is not JSON or has no string url
     """
@@ -301,7 +294,6 @@ def read_cached_books(task_ids: list[str]) -> CachedBooks:
 
     Args:
         task_ids: List of task IDs (cache keys)
-
     Returns:
         CachedBooks: Valid books and skipped entries
     """
@@ -335,7 +327,6 @@ def describe_db_error(error: psycopg2.Error) -> str:
 
     Args:
         error: Error raised by psycopg2
-
     Returns:
         str: '<error class>: <first line of the server message>'
     """
@@ -353,10 +344,8 @@ def upsert_books(batch: list[Book]) -> tuple[int, int]:
 
     Args:
         batch: One book per url (see newest_book_per_url)
-
     Returns:
         tuple[int, int]: Number of inserted and of updated books (the rest of the batch was already up to date)
-
     Raises:
         psycopg2.DatabaseError: If the write fails (the transaction is rolled back)
     """
@@ -386,10 +375,8 @@ def upsert_books_one_by_one(batch: list[Book]) -> tuple[int, int, list[SkippedBo
 
     Args:
         batch: One book per url (see newest_book_per_url)
-
     Returns:
         tuple[int, int, list[SkippedBook]]: Number of inserted and of updated books and the rejected books
-
     Raises:
         psycopg2.DatabaseError: If the write fails for a reason that is not a single book, or every book is rejected
     """
@@ -426,10 +413,8 @@ def write_batch(batch: list[Book]) -> tuple[int, int, list[SkippedBook]]:
 
     Args:
         batch: One book per url (see newest_book_per_url)
-
     Returns:
         tuple[int, int, list[SkippedBook]]: Number of inserted and of updated books and the rejected books
-
     Raises:
         psycopg2.DatabaseError: If the write fails for a reason that is not a single book, or every book is rejected
     """
@@ -472,11 +457,9 @@ def bulk_save_to_db(task_ids: list[str]) -> dict[str, Any]:
 
     Args:
         task_ids: List of task IDs (cache keys)
-
     Returns:
         dict[str, Any]: {'books': number of different books (urls) saved or already up to date,
             'skipped': list of SkippedBook}
-
     Raises:
         psycopg2.DatabaseError: If the database write fails; the batch is rolled back and its books stay in the cache
     """

@@ -61,7 +61,6 @@ def check_response_status(status: int | None, url: str) -> None:
     Args:
         status: HTTP status of the response, None if there was no response
         url: Page URL for the error message
-
     Raises:
         PermanentScrapeError: If the status will not change on a repeat
         TemporaryScrapeError: If the page may load on a repeat
@@ -84,10 +83,8 @@ async def fetch_book_raw(page: Page, url: str) -> dict[str, Any]:
     Args:
         page: Playwright page object
         url: Book URL to load
-
     Returns:
         dict[str, Any]: Raw field values
-
     Raises:
         PermanentScrapeError: If the page does not exist (4xx)
         TemporaryScrapeError: If the page did not answer properly (no response, 5xx, 408, 429)
@@ -108,10 +105,8 @@ def build_book(raw: dict[str, Any], url: str) -> Book:
     Args:
         raw: Raw field values returned by fetch_book_raw
         url: Book URL
-
     Returns:
         Book: Book with normalized price, currency, rating, availability and Product Information fields
-
     Raises:
         ValueError: If a raw value has an unexpected format or a Product Information row is missing
             (see book_scraper.models)
@@ -150,10 +145,8 @@ async def parse_book_page(page: Page, url: str) -> Book:
     Args:
         page: Playwright page object
         url: Book URL to parse
-
     Returns:
         Book: Parsed book
-
     Raises:
         PermanentScrapeError: If the page does not exist or its data has an unexpected format
         TemporaryScrapeError: If the page did not answer properly (no response, 5xx, 408, 429)
@@ -177,7 +170,6 @@ async def load_listing_page(page: Page, url: str, retries: int) -> None:
         page: Playwright page object
         url: Listing page URL
         retries: Number of extra attempts after the first one
-
     Raises:
         PermanentScrapeError: At once, without retries, if the page does not exist (4xx)
         Exception: The error of the last attempt if all attempts failed
@@ -210,7 +202,6 @@ async def crawl_listing(page: Page, start_url: str, name: str | None = None) -> 
         page: Playwright page object
         start_url: URL of the first listing page
         name: Category name (None for a plain listing)
-
     Returns:
         ListingResult: Collected URLs and how the crawl ended
     """
@@ -255,7 +246,6 @@ async def get_categories(page: Page, url: str) -> list[Category]:
     Args:
         page: Playwright page object
         url: URL of a page with the category sidebar (the site start page)
-
     Returns:
         list[Category]: Categories in the sidebar order (empty if the site has none)
     """
@@ -273,7 +263,6 @@ def select_categories(found: list[Category], wanted: list[str]) -> tuple[list[Ca
     Args:
         found: Categories found on the site
         wanted: Category names requested in the settings
-
     Returns:
         tuple[list[Category], list[str]]: Selected categories (sidebar order) and the requested names that were
         not found on the site (as the user wrote them)
@@ -299,7 +288,6 @@ async def crawl_categories(page: Page) -> list[ListingResult]:
 
     Args:
         page: Playwright page object
-
     Returns:
         list[ListingResult]: One result per category (plus one per requested category not found on the site)
     """

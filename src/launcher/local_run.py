@@ -85,6 +85,10 @@ class LocalServices(ServiceStack):
     """
 
     def __init__(self) -> None:
+        """
+        Create the services state: no process and no container is started yet
+        Создаёт состояние сервисов: ни процессы, ни контейнер ещё не запущены
+        """
         super().__init__()
         self.processes: dict[str, subprocess.Popen] = {}
         self.redis_started = False
@@ -150,7 +154,9 @@ class LocalServices(ServiceStack):
             raise ServiceError(f'Redis does not answer on {host}:{port} and the `docker` command was not found: '
                                f'install Docker Desktop or start Redis yourself')
         print(f'Redis does not answer on {host}:{port}, starting the {REDIS_SERVICE} container...')
-        self.redis_started = True  # set before the call: a failed start may leave a container that must be stopped
+        # Set before the call: a failed start may leave a container that must be stopped
+        # Ставим до вызова: неудачный запуск может оставить контейнер, который нужно остановить
+        self.redis_started = True
         if not compose_up([REDIS_SERVICE]):
             raise ServiceError(f'Could not start the {REDIS_SERVICE} container (see the messages above)')
         if not ping_redis(host, port):
@@ -176,7 +182,9 @@ class LocalServices(ServiceStack):
             proc = subprocess.Popen(command)  # pylint: disable=consider-using-with
         except OSError as err:
             raise ServiceError(f'Could not start {name}: {err}') from err
-        self.processes[name] = proc  # registered first, so that stop() also stops a process that hangs at the start
+        # Registered first, so that stop() also stops a process that hangs at the start
+        # Регистрируем сразу, чтобы stop() остановил и процесс, который завис при старте
+        self.processes[name] = proc
         time.sleep(startup_delay)
         if proc.poll() is not None:
             raise ServiceError(f'{name} exited right after the start (exit code {proc.returncode}), '
@@ -184,7 +192,10 @@ class LocalServices(ServiceStack):
         print(f'{name} started (PID: {proc.pid})\n')
 
     def print_status(self) -> None:
-        """ Print the state of the services and where to look at them """
+        """
+        Print the state of the services and where to look at them
+        Печатает состояние сервисов и где на них посмотреть
+        """
         print(LINE)
         print('SERVICES STATUS')
         print(LINE)
@@ -197,7 +208,13 @@ class LocalServices(ServiceStack):
         print(f'   - Logs:       ./{LOGS_DIR.as_posix()}/\n')
 
     def has_started(self) -> bool:
-        """ True if a process or the Redis container was started """
+        """
+        True if a process or the Redis container was started
+        True, если запущен процесс или контейнер Redis
+
+        Returns:
+            bool: True if there is something to stop
+        """
         return bool(self.processes) or self.redis_started
 
     def stop_services(self) -> None:
@@ -214,7 +231,14 @@ class LocalServices(ServiceStack):
 
     @staticmethod
     def _stop_process(name: str, proc: subprocess.Popen) -> None:
-        """ Stop one process: ask it to terminate, kill it if it does not stop in time """
+        """
+        Stop one process: ask it to terminate, kill it if it does not stop in time
+        Останавливает один процесс: просит завершиться, при задержке убивает
+
+        Args:
+            name: Name for messages
+            proc: The process to stop
+        """
         if proc.poll() is not None:
             return
         print(f'Stopping {name} (PID: {proc.pid})...')

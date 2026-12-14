@@ -26,7 +26,8 @@ from launcher.runner import LINE, ServiceError, ServiceStack, run_mode
 
 SCRAPER_SERVICE = 'scraper'  # the one-shot service that runs the scraper / одноразовая служба со скрейпером
 LOGS_DIR = Path('logs') / 'docker'  # logs of the Docker services on the host / логи Docker-сервисов на хосте
-HOST = 'localhost'  # the published ports of the containers are on this host / опубликованные порты контейнеров
+# The published ports of the containers are on this host / Порты контейнеров опубликованы на этом хосте
+HOST = 'localhost'
 
 
 def published_ports() -> dict[str, tuple[str, int]]:
@@ -60,10 +61,14 @@ class DockerServices(ServiceStack):
     """
 
     def __init__(self) -> None:
+        """
+        Create the services state: nothing is known and nothing is started yet
+        Создаёт состояние сервисов: ничего не известно и ничего ещё не запущено
+        """
         super().__init__()
         self.services: set[str] = set()
         self.running_before: set[str] = set()
-        self.touched = False  # True once the launcher began to start the stack (so there is something to stop)
+        self.touched = False  # True once the launcher began to start the stack / True, как только начат запуск стека
 
     def start(self) -> None:
         """
@@ -91,7 +96,9 @@ class DockerServices(ServiceStack):
         LOGS_DIR.mkdir(parents=True, exist_ok=True)
 
         print('Starting the Docker stack (the first start builds the images, it can take a few minutes)...')
-        self.touched = True  # set before the calls: a failed start may leave containers that must be stopped
+        # Set before the calls: a failed start may leave containers that must be stopped
+        # Ставим до вызовов: неудачный запуск может оставить контейнеры, которые нужно остановить
+        self.touched = True
         # A finished scraper container of the previous run would show its old logs and exit code: start a new one
         # Завершённый контейнер скрейпера прошлого запуска показал бы его старые логи и код: создаём новый
         if not compose_remove([SCRAPER_SERVICE]):
@@ -121,7 +128,10 @@ class DockerServices(ServiceStack):
                     f'the DOCKER_* ports in .env')
 
     def print_status(self) -> None:
-        """ Print where the services are and where to look at them """
+        """
+        Print where the services are and where to look at them
+        Печатает, где находятся сервисы и где на них посмотреть
+        """
         print(LINE)
         print('SERVICES STATUS')
         print(LINE)
@@ -133,7 +143,13 @@ class DockerServices(ServiceStack):
         print(f'   - Logs:       ./{LOGS_DIR.as_posix()}/\n')
 
     def has_started(self) -> bool:
-        """ True once the launcher began to start the stack """
+        """
+        True once the launcher began to start the stack
+        True, как только launcher начал запускать стек
+
+        Returns:
+            bool: True if there is something to stop
+        """
         return self.touched
 
     def stop_services(self) -> None:

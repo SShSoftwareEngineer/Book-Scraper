@@ -28,7 +28,6 @@ def db_connection() -> Iterator[Connection]:
 
     Yields:
         connection: Open psycopg2 connection
-
     Raises:
         psycopg2.DatabaseError: If the connection, the work or the commit fails (the transaction is rolled back)
     """
