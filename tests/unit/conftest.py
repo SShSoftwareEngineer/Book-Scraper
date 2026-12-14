@@ -8,17 +8,22 @@ Fixtures return factories (`new_cache`, `make_raw`, ...), so a test builds as ma
 Фикстуры возвращают фабрики (`new_cache`, `make_raw`, ...), поэтому тест создаёт столько объектов, сколько нужно.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
+from typing import Any, Literal
 
 import pytest
 
 
 class FakeCache:
-    """ Mock Redis cache interface for simulating key-value storage in unit tests. """
+    """
+    Mock Redis cache interface for simulating key-value storage in unit tests
+    Заглушка интерфейса кэша Redis: имитирует хранилище «ключ-значение» в unit-тестах
+    """
 
-    def __init__(self, values=None, keys=None):
+    def __init__(self, values: dict[str, str] | None = None, keys: list[str] | None = None) -> None:
         """
-        Initialize FakeCache with predefined keys and values.
+        Initialize FakeCache with predefined keys and values
+        Создаёт FakeCache с заданными ключами и значениями
 
         Args:
             values (dict, optional): Mapping of cache keys to serialized JSON strings.
@@ -26,11 +31,12 @@ class FakeCache:
         """
         self.values = values or {}
         self.keys = keys or []
-        self.deleted = ()
+        self.deleted: tuple[str, ...] = ()
 
-    def get(self, key):
+    def get(self, key: str) -> str | None:
         """
-        Retrieve a value by key from the mock cache.
+        Retrieve a value by key from the mock cache
+        Возвращает значение по ключу из заглушки кэша
 
         Args:
             key (str): The cache key to look up.
@@ -39,18 +45,20 @@ class FakeCache:
         """
         return self.values.get(key)
 
-    def delete(self, *keys):
+    def delete(self, *keys: str) -> None:
         """
-        Record deleted cache keys.
+        Record deleted cache keys
+        Запоминает удалённые ключи кэша
 
         Args:
             *keys: Variable length list of cache keys to delete.
         """
         self.deleted = keys
 
-    def scan_iter(self, match=None, count=None):
+    def scan_iter(self, match: str | None = None, count: int | None = None) -> Iterator[str]:
         """
-        Iterate over mock cache keys.
+        Iterate over mock cache keys
+        Перебирает ключи заглушки кэша
 
         Args:
             match (str, optional): Key pattern matching parameter (ignored in mock).
@@ -63,77 +71,120 @@ class FakeCache:
 
 
 class FakeCursor:
-    """ Mock database cursor that can be used in a `with` block and answers the "known urls" query. """
+    """
+    Mock database cursor that can be used in a `with` block and answers the "known urls" query
+    Заглушка курсора БД: работает в блоке `with` и отвечает на запрос «известных url»
+    """
 
-    def __init__(self, known_urls=()):
+    def __init__(self, known_urls: Iterable[str] = ()) -> None:
         """
-        Initialize the cursor.
+        Initialize the cursor
+        Создаёт курсор
 
         Args:
             known_urls (iterable, optional): URLs the mock database already holds.
         """
         self.known_urls = list(known_urls)
-        self.executed = []
+        self.executed: list[tuple[str, Any]] = []
 
-    def __enter__(self):
-        """ Enter the `with` block. """
+    def __enter__(self) -> 'FakeCursor':
+        """
+        Enter the `with` block
+        Входит в блок `with`
+        """
         return self
 
-    def __exit__(self, *exc_info):
-        """ Leave the `with` block without hiding errors. """
+    def __exit__(self, *exc_info: object) -> Literal[False]:
+        """
+        Leave the `with` block without hiding errors
+        Выходит из блока `with`, не скрывая ошибок
+        """
         return False
 
-    def execute(self, sql, params=None):
-        """ Record an executed statement. """
+    def execute(self, sql: str, params: Any = None) -> None:
+        """
+        Record an executed statement
+        Запоминает выполненный запрос
+        """
         self.executed.append((sql, params))
 
-    def fetchall(self):
-        """ Return the known urls as database rows. """
+    def fetchall(self) -> list[tuple[str]]:
+        """
+        Return the known urls as database rows
+        Возвращает известные url как строки БД
+        """
         return [(url,) for url in self.known_urls]
 
 
 class FakeConnection:
-    """ Mock database connection object for tracking transaction states. """
+    """
+    Mock database connection object for tracking transaction states
+    Заглушка соединения с БД: отслеживает состояния транзакции
+    """
 
-    def __init__(self, known_urls=()):
-        """ Initialize FakeConnection tracking flags. """
+    def __init__(self, known_urls: Iterable[str] = ()) -> None:
+        """
+        Initialize FakeConnection tracking flags
+        Создаёт FakeConnection с флагами состояния
+        """
         self.committed = False
         self.rolled_back = False
         self.closed = False
         self.fake_cursor = FakeCursor(known_urls)
 
-    def cursor(self):
-        """ Return the mock cursor. """
+    def cursor(self) -> FakeCursor:
+        """
+        Return the mock cursor
+        Возвращает заглушку курсора
+        """
         return self.fake_cursor
 
-    def commit(self):
-        """ Mark the transaction as committed. """
+    def commit(self) -> None:
+        """
+        Mark the transaction as committed
+        Отмечает транзакцию как зафиксированную
+        """
         self.committed = True
 
-    def rollback(self):
-        """ Mark the transaction as rolled back. """
+    def rollback(self) -> None:
+        """
+        Mark the transaction as rolled back
+        Отмечает транзакцию как откатанную
+        """
         self.rolled_back = True
 
-    def close(self):
-        """ Mark the connection as closed. """
+    def close(self) -> None:
+        """
+        Mark the connection as closed
+        Отмечает соединение как закрытое
+        """
         self.closed = True
 
 
 @pytest.fixture(name='new_cache')
 def fixture_new_cache() -> type[FakeCache]:
-    """ Factory of mock Redis caches: `new_cache(values=..., keys=...)`. """
+    """
+    Factory of mock Redis caches: `new_cache(values=..., keys=...)`
+    Фабрика заглушек кэша Redis: `new_cache(values=..., keys=...)`
+    """
     return FakeCache
 
 
 @pytest.fixture(name='new_connection')
 def fixture_new_connection() -> type[FakeConnection]:
-    """ Factory of mock database connections: `new_connection(known_urls=...)`. """
+    """
+    Factory of mock database connections: `new_connection(known_urls=...)`
+    Фабрика заглушек соединений с БД: `new_connection(known_urls=...)`
+    """
     return FakeConnection
 
 
 @pytest.fixture(name='product_info')
 def fixture_product_info() -> dict[str, str]:
-    """ The raw "Product Information" table of a book page as the browser returns it (a fresh copy every time). """
+    """
+    The raw "Product Information" table of a book page as the browser returns it (a fresh copy every time)
+    Сырая таблица «Product Information» страницы книги в том виде, как её отдаёт браузер (каждый раз новая копия)
+    """
     return {
         'UPC': 'a897fe39b1053632',
         'Product Type': 'Books',
@@ -146,12 +197,18 @@ def fixture_product_info() -> dict[str, str]:
 
 
 @pytest.fixture(name='make_raw')
-def fixture_make_raw(product_info: dict[str, str]) -> Callable[..., dict]:
-    """ Factory of the raw book values as `fetch_book_raw` returns them; the arguments replace fields. """
+def fixture_make_raw(product_info: dict[str, str]) -> Callable[..., dict[str, Any]]:
+    """
+    Factory of the raw book values as `fetch_book_raw` returns them; the arguments replace fields
+    Фабрика сырых значений книги в том виде, как их отдаёт `fetch_book_raw`; аргументы заменяют поля
+    """
 
-    def make_raw(**changes) -> dict:
-        """ Raw values of a valid page (the first book of the site); `changes` replace fields. """
-        raw = {
+    def make_raw(**changes: Any) -> dict[str, Any]:
+        """
+        Raw values of a valid page (the first book of the site); `changes` replace fields
+        Сырые значения корректной страницы (первая книга сайта); `changes` заменяют поля
+        """
+        raw: dict[str, Any] = {
             'title': 'A Light in the Attic',
             'price': '£51.77',
             'rating_class': 'star-rating Three',

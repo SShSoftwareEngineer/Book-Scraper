@@ -1,4 +1,7 @@
-"""create books table
+"""
+create books table
+
+создание таблицы books
 
 Revision ID: 0001
 Revises:
@@ -10,7 +13,7 @@ from alembic import op
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
 
-# revision identifiers, used by Alembic.
+# revision identifiers, used by Alembic / идентификаторы ревизии, их использует Alembic
 revision: str = '0001'
 down_revision: str | None = None
 branch_labels: str | Sequence[str] | None = None

@@ -16,7 +16,10 @@ LINE = '=' * 70
 
 
 class ServiceError(Exception):
-    """ A service of a run mode could not be started (the message tells the user why) """
+    """
+    A service of a run mode could not be started (the message tells the user why)
+    Сервис режима запуска не удалось запустить (сообщение объясняет пользователю причину)
+    """
 
 
 class ServiceStack(ABC):
@@ -29,9 +32,20 @@ class ServiceStack(ABC):
     """
 
     def __init__(self) -> None:
+        """
+        Create the stack that has not been stopped yet
+        Создаёт стек, который ещё не останавливали
+        """
         self._stopped = False
 
     def __enter__(self) -> Self:
+        """
+        Start the services; if the start fails, stop what was started and pass the error on
+        Запускает сервисы; если запуск не удался, останавливает запущенное и пробрасывает ошибку
+
+        Returns:
+            Self: The stack itself
+        """
         try:
             self.start()
         except BaseException:
@@ -41,23 +55,45 @@ class ServiceStack(ABC):
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
                  traceback: TracebackType | None) -> None:
+        """
+        Stop the services when the block is left, also on an error
+        Останавливает сервисы при выходе из блока, в том числе при ошибке
+        """
         self.stop()
 
     @abstractmethod
     def start(self) -> None:
-        """ Start everything the mode needs (raise ServiceError with the reason if something cannot be started) """
+        """
+        Start everything the mode needs
+        Запускает всё, что нужно режиму
+
+        Raises:
+            ServiceError: With the reason, if something cannot be started
+        """
 
     @abstractmethod
     def print_status(self) -> None:
-        """ Print the state of the services and where to look at them """
+        """
+        Print the state of the services and where to look at them
+        Печатает состояние сервисов и где на них посмотреть
+        """
 
     @abstractmethod
     def has_started(self) -> bool:
-        """ True if something was started (or may have been, after a failed call), so `stop_services` has work """
+        """
+        True if something was started (or may have been, after a failed call), so `stop_services` has work
+        True, если что-то было запущено (или могло, после неудачного вызова), то есть у `stop_services` есть работа
+
+        Returns:
+            bool: True if there is something to stop
+        """
 
     @abstractmethod
     def stop_services(self) -> None:
-        """ Stop what this launcher started (it runs once, and only if `has_started` is True) """
+        """
+        Stop what this launcher started (it runs once, and only if `has_started` is True)
+        Останавливает то, что запустил этот launcher (вызывается один раз и только если `has_started` равно True)
+        """
 
     def stop(self) -> None:
         """
@@ -80,7 +116,10 @@ class ServiceStack(ABC):
 
 
 def _raise_keyboard_interrupt(_signum: int, _frame: FrameType | None) -> None:
-    """ SIGTERM handler: stop the same way as on Ctrl+C / Обработчик SIGTERM: остановка так же, как при Ctrl+C """
+    """
+    SIGTERM handler: stop the same way as on Ctrl+C
+    Обработчик SIGTERM: остановка так же, как при Ctrl+C
+    """
     raise KeyboardInterrupt
 
 
@@ -117,7 +156,7 @@ def print_result(exit_code: int) -> None:
     if exit_code == EXIT_OK:
         print(f'SCRAPER COMPLETED (exit code {exit_code})')
     else:
-        # 1 = failed, 2 = partial (see "Exit Codes" in the README)
+        # 1 = failed, 2 = partial (see "Exit Codes" in the README) / 1 - сбой, 2 - частично (см. "Exit Codes" в README)
         print(f'SCRAPER FINISHED WITH PROBLEMS (exit code {exit_code}), see the log above')
     print(LINE)
 
@@ -133,8 +172,7 @@ def run_mode(title: str, services: ServiceStack, run_scraper: Callable[[], int],
         services: The services of the mode (a context manager)
         run_scraper: Runs the scraper and returns its exit code
         wait_for_drain: Gives Beat (the safety net) a chance to save the books left in the cache, e.g. after a
-            crashed scraper / Даёт Beat (страховке) шанс сохранить книги, оставшиеся в кэше, например после упавшего
-            скрейпера
+            crashed scraper
     Returns:
         int: Exit code of the scraper (0, 1 or 2); EXIT_FAILED if a service did not start; EXIT_INTERRUPTED on Ctrl+C
     """

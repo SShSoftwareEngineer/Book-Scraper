@@ -51,7 +51,13 @@ def explain_compose_error(output: str) -> str | None:
 
 
 def _echo(line: str) -> None:
-    """ Print a line of the compose output; characters the console cannot show are replaced """
+    """
+    Print a line of the compose output; characters the console cannot show are replaced
+    Печатает строку вывода compose; символы, которые консоль не может показать, заменяются
+
+    Args:
+        line: Line of the output, with its line break
+    """
     encoding = sys.stdout.encoding or 'utf-8'
     sys.stdout.write(line.encode(encoding, errors='replace').decode(encoding, errors='replace'))
     sys.stdout.flush()
@@ -78,7 +84,15 @@ def _run_compose(args: list[str]) -> tuple[int, str]:
 
 
 def _run_checked(args: list[str]) -> bool:
-    """ Run `docker compose <args>`; on failure print the hint (if the error is known) and return False """
+    """
+    Run `docker compose <args>`; on failure print the hint (if the error is known) and return False
+    Запускает `docker compose <args>`; при ошибке печатает подсказку (если ошибка известна) и возвращает False
+
+    Args:
+        args: Arguments after `docker compose`
+    Returns:
+        bool: True if compose finished with exit code 0
+    """
     try:
         code, output = _run_compose(args)
     except OSError as err:
@@ -140,7 +154,15 @@ def compose_remove(services: list[str]) -> bool:
 
 
 def _query(command: list[str]) -> list[str] | None:
-    """ Run a `docker` command quietly and return the non-empty lines of its output, None if it failed """
+    """
+    Run a `docker` command quietly and return the non-empty lines of its output, None if it failed
+    Выполняет команду `docker` без вывода и возвращает непустые строки её вывода, None при ошибке
+
+    Args:
+        command: The command with its arguments
+    Returns:
+        list[str] | None: Stripped non-empty lines of the output, None if the command failed
+    """
     try:
         result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', errors='replace',
                                 check=False)

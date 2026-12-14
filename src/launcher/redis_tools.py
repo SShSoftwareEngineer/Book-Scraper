@@ -48,6 +48,13 @@ def wait_for_cache_drain(host: str, port: int, cache_db: int, timeout: float, po
                             decode_responses=True)  # type: ignore[call-arg]
 
         def books_left() -> int:
+            """
+            Count the book keys in the cache
+            Считает ключи книг в кэше
+
+            Returns:
+                int: Number of the `book:*` keys
+            """
             return sum(1 for _ in cache.scan_iter(match='book:*', count=100))  # pylint: disable=no-member
 
         remaining = books_left()

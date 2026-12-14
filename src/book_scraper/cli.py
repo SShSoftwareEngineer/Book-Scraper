@@ -1,6 +1,8 @@
 """
-The main module contains a script for parsing book information from a website with Celery + Redis and writing it
-to a database. It orchestrates the entire workflow, including URL extraction, task management, and database writing.
+Scraper entry point (`book-scraper`): collects book URLs, sends parsing tasks to Celery, waits for them and saves
+the books to the database
+Точка входа скрейпера (`book-scraper`): собирает URL книг, отправляет задачи разбора в Celery, дожидается их и
+сохраняет книги в БД
 """
 
 import argparse
@@ -36,7 +38,13 @@ SKIPPED_KIND_LABELS = {
 
 
 def parse_args() -> argparse.Namespace:
-    """Parse command line arguments for scraper logging."""
+    """
+    Parse command line arguments for scraper logging
+    Разбирает аргументы командной строки для логирования скрейпера
+
+    Returns:
+        argparse.Namespace: Arguments `loglevel` and `logfile`
+    """
     parser = argparse.ArgumentParser(description='Run book scraper and wait for Celery tasks.')
     parser.add_argument(
         '--loglevel',
@@ -53,7 +61,14 @@ def parse_args() -> argparse.Namespace:
 
 
 def configure_logging(loglevel: str, logfile: str | None = None) -> None:
-    """Configure console and optional file logging for this process."""
+    """
+    Configure console and optional file logging for this process
+    Настраивает вывод логов в консоль и, при необходимости, в файл для этого процесса
+
+    Args:
+        loglevel: Logging level name, e.g. 'INFO'
+        logfile: Path of the log file, None for console only
+    """
     handlers: list[logging.Handler] = [logging.StreamHandler()]
 
     if logfile:
@@ -76,7 +91,6 @@ def unique_urls(listings: list[ListingResult]) -> tuple[list[str], int]:
 
     Args:
         listings: Crawl results
-
     Returns:
         tuple[list[str], int]: Unique URLs and the number of removed duplicates
     """
@@ -138,6 +152,12 @@ def short_error(error: object, limit: int = 300) -> str:
     """
     Collapse an error text into one line of at most `limit` characters
     Сворачивает текст ошибки в одну строку не длиннее `limit` символов
+
+    Args:
+        error: Error or any object with the error text
+        limit: Maximum length of the result
+    Returns:
+        str: One-line text, cut with '...' if it is longer than `limit`
     """
     text = ' '.join(str(error).split())
     return text if len(text) <= limit else text[:limit - 3] + '...'
@@ -168,7 +188,6 @@ def wait_for_tasks(
         what: Name of the tasks for log messages
         sleep: Pause function (replaced in tests)
         clock: Monotonic clock (replaced in tests)
-
     Returns:
         WaitResult: Counts of successful, failed and unfinished tasks
     """
@@ -251,6 +270,11 @@ def summarize_skipped(skipped: list[SkippedBook]) -> str:
     constraint'
     Считает пропущенные книги по виду причины, например '2 invalid JSON in the cache, 1 rejected by a database
     constraint'
+
+    Args:
+        skipped: Skipped books
+    Returns:
+        str: Counts of the books by the kind of the reason
     """
     counts: dict[str, int] = {}
     for item in skipped:
@@ -314,7 +338,6 @@ def evaluate_run(listings: list[ListingResult], parsing: WaitResult, saved: Save
         listings: Crawl results
         parsing: Result of waiting for the parsing tasks
         saved: Result of `flush_cache_to_db`
-
     Returns:
         tuple[int, list[str]]: Exit code and the reasons why it is not EXIT_OK
     """
@@ -374,7 +397,8 @@ def check_wait_settings() -> None:
 
 def main() -> int:
     """
-    Main execution flow
+    Main execution flow of the scraper
+    Основной ход работы скрейпера
 
     Returns:
         int: Exit code: EXIT_OK (0), EXIT_FAILED (1) or EXIT_PARTIAL (2), see `evaluate_run`
@@ -383,7 +407,7 @@ def main() -> int:
     configure_logging(args.loglevel, args.logfile)
     check_wait_settings()
 
-    # Extract all book URLs (uses async internally)
+    # Extract all book URLs (uses async internally) / Собираем URL всех книг (внутри используется async)
     logger.info('Extracting book URLs...')
 
     try:
@@ -402,7 +426,7 @@ def main() -> int:
         logger.error('No book URLs collected, nothing to parse. Exiting.')
         return EXIT_FAILED
 
-    # Send parsing tasks to Celery workers
+    # Send parsing tasks to Celery workers / Отправляем задачи разбора воркерам Celery
     logger.info('Sending %s parsing tasks to Celery workers...', len(book_urls))
     parse_tasks: list[tuple[str, AsyncResult]] = []
     for i, url in enumerate(book_urls, 1):
@@ -412,13 +436,14 @@ def main() -> int:
 
     logger.info('All %s parsing tasks submitted to queue', len(parse_tasks))
 
-    # Wait for all parsing tasks, including queued ones and retries
+    # Wait for all parsing tasks, including queued ones and retries / Ждём все задачи разбора, включая очередь и повторы
     logger.info('Waiting for all %s parsing tasks to complete...', len(parse_tasks))
     parsing = wait_for_tasks(parse_tasks, scraper_settings.task_wait_timeout, scraper_settings.task_poll_interval,
                              what='parsing tasks')
     log_wait_result('Parsing', 'Book not parsed', parsing)
 
-    # Final flush - save the books left in the cache and wait for the database write
+    # Final flush: save the books left in the cache and wait for the database write
+    # Финальный сброс: сохраняем книги из кэша и ждём записи в БД
     logger.info('Flushing remaining books to database...')
     saved = flush_cache_to_db()
 

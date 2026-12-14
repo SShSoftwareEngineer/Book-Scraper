@@ -1,7 +1,12 @@
 """
 Integration tests of the Alembic migrations on a real PostgreSQL (container), run through the `alembic` command like
-the launcher and the `migrate` service do: the schema, the CHECK constraints and the way back.
+the launcher and the `migrate` service do: the schema, the CHECK constraints and the way back
+Интеграционные тесты миграций Alembic на настоящем PostgreSQL (контейнер), запуск через команду `alembic`, как это
+делают лаунчер и сервис `migrate`: схема, CHECK-ограничения и обратный путь
 """
+
+import subprocess
+from typing import Any
 
 import pytest
 from psycopg2 import errors as pg_errors  # pylint: disable=import-error
@@ -17,15 +22,21 @@ VALID_ROW = ("INSERT INTO books (title, category, price, currency, rating, avail
              "('T', 'C', {price}, 'GBP', {rating}, {available}, '', 'u', 'Books', 1, 1, 0, 0, 'https://x/{n}', now())")
 
 
-def migrate(database, *args):
-    """ Run alembic and require success; the error text of alembic is the message of a failure. """
+def migrate(database: Any, *args: str) -> subprocess.CompletedProcess[str]:
+    """
+    Run alembic and require success; the error text of alembic is the message of a failure
+    Запускает alembic и требует успеха; текст ошибки alembic становится сообщением о сбое
+    """
     result = database.migrate(*args)
     assert result.returncode == 0, result.stderr
     return result
 
 
-def test_upgrade_head_creates_the_books_table_with_typed_columns(empty_database):
-    """ Test the columns: the types of the numbers, the time with a zone, JSONB, and which columns allow NULL. """
+def test_upgrade_head_creates_the_books_table_with_typed_columns(empty_database: Any) -> None:
+    """
+    Test the columns: the types of the numbers, the time with a zone, JSONB, and which columns allow NULL
+    Проверяет столбцы: типы чисел, время с часовым поясом, JSONB и то, какие столбцы допускают NULL
+    """
     migrate(empty_database, 'upgrade', 'head')
 
     columns = {name: (data_type, nullable, precision, scale)
@@ -40,8 +51,11 @@ def test_upgrade_head_creates_the_books_table_with_typed_columns(empty_database)
     assert empty_database.rows(VERSION_SQL) == [('0001',)]
 
 
-def test_upgrade_head_creates_the_constraints_and_the_index(empty_database):
-    """ Test the primary key, the unique url (needed by ON CONFLICT), the CHECK rules and the upc index. """
+def test_upgrade_head_creates_the_constraints_and_the_index(empty_database: Any) -> None:
+    """
+    Test the primary key, the unique url (needed by ON CONFLICT), the CHECK rules and the upc index
+    Проверяет первичный ключ, уникальный url (нужен для ON CONFLICT), правила CHECK и индекс по upc
+    """
     migrate(empty_database, 'upgrade', 'head')
 
     names = {row[0] for row in empty_database.rows(CONSTRAINTS_SQL)}
@@ -57,16 +71,23 @@ def test_upgrade_head_creates_the_constraints_and_the_index(empty_database):
     ({'price': 1, 'rating': 6, 'available': 1}, 'ck_books_rating_range'),
     ({'price': 1, 'rating': 3, 'available': -1}, 'ck_books_available_non_negative'),
 ])
-def test_the_database_rejects_a_row_that_breaks_a_check(empty_database, values, constraint):
-    """ Test that the CHECK constraints repeat the rules of the Book model: a bad row is not stored. """
+def test_the_database_rejects_a_row_that_breaks_a_check(
+        empty_database: Any, values: dict[str, int], constraint: str) -> None:
+    """
+    Test that the CHECK constraints repeat the rules of the Book model: a bad row is not stored
+    Проверяет, что CHECK-ограничения повторяют правила модели Book: некорректная строка не сохраняется
+    """
     migrate(empty_database, 'upgrade', 'head')
 
     with pytest.raises(pg_errors.CheckViolation, match=constraint):
         empty_database.execute(VALID_ROW.format(n=1, **values))
 
 
-def test_the_database_rejects_a_second_row_with_the_same_url(empty_database):
-    """ Test the unique url: it is the key of the upsert. """
+def test_the_database_rejects_a_second_row_with_the_same_url(empty_database: Any) -> None:
+    """
+    Test the unique url: it is the key of the upsert
+    Проверяет уникальность url: это ключ upsert
+    """
     migrate(empty_database, 'upgrade', 'head')
     empty_database.execute(VALID_ROW.format(n=1, price=1, rating=3, available=1))
 
@@ -74,8 +95,11 @@ def test_the_database_rejects_a_second_row_with_the_same_url(empty_database):
         empty_database.execute(VALID_ROW.format(n=1, price=1, rating=3, available=1))
 
 
-def test_upgrade_head_twice_changes_nothing(empty_database):
-    """ Test that repeating the upgrade is safe: the launcher and every start of the Docker stack do it. """
+def test_upgrade_head_twice_changes_nothing(empty_database: Any) -> None:
+    """
+    Test that repeating the upgrade is safe: the launcher and every start of the Docker stack do it
+    Проверяет, что повторный upgrade безопасен: его делают лаунчер и каждый запуск стека Docker
+    """
     migrate(empty_database, 'upgrade', 'head')
     empty_database.execute(VALID_ROW.format(n=1, price=1, rating=3, available=1))
 
@@ -84,8 +108,11 @@ def test_upgrade_head_twice_changes_nothing(empty_database):
     assert empty_database.rows('SELECT count(*) FROM books') == [(1,)]
 
 
-def test_downgrade_base_removes_the_table_and_upgrade_brings_it_back(empty_database):
-    """ Test the way back and forth (upgrade, downgrade, upgrade) that CI is to check. """
+def test_downgrade_base_removes_the_table_and_upgrade_brings_it_back(empty_database: Any) -> None:
+    """
+    Test the way back and forth (upgrade, downgrade, upgrade) that CI is to check
+    Проверяет путь туда и обратно (upgrade, downgrade, upgrade), который должен проверять CI
+    """
     migrate(empty_database, 'upgrade', 'head')
     assert empty_database.rows(TABLE_EXISTS_SQL) == [(1,)]
 

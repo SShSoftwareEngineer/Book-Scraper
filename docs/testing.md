@@ -6,7 +6,7 @@ How to run the tests of the project and what each kind of test needs.
 
 | Suite | Folder | Marker | Run | Needs | Count (approx.) | Time |
 |---|---|---|---|---|---|---|
-| Unit | `tests/unit/` | none | `poetry run pytest` | Python dependencies only | 291 | ~3 s |
+| Unit | `tests/unit/` | none | `poetry run pytest` | Python dependencies only | 312 | ~3 s |
 | Integration | `tests/integration/` | `integration` | `poetry run pytest -m integration` | Chromium for Playwright; Docker (Redis and PostgreSQL in containers) | 46 | ~45 s |
 | Live | `tests/live/` | `live` | `poetry run pytest -m live` | Chromium **and** internet access to books.toscrape.com | 1 | ~6 s |
 
@@ -86,6 +86,7 @@ On a Windows console with the cp1251 code page `pylint` can fail with `UnicodeEn
 | `book_scraper/test_cli.py` | `wait_for_tasks` (fake clock), `evaluate_run`, `check_wait_settings`, `main`, summary of skipped books |
 | `launcher/test_launcher.py`, `test_docker_run.py`, `test_launcher_tools.py` | the launchers of both run modes (start and stop of services, exit codes, Ctrl+C) and their helpers |
 | `test_alembic_config.py` | `alembic.ini` is ASCII-only |
+| `test_docstring_style.py` | every module, class and function of `src/` has an EN + RU docstring (opening quotes on their own line, no blank lines between sections) and type hints; the checker itself is tested on a compliant and a broken source (rules: `docs/docstring-style.md`) |
 
 ### Integration (`tests/integration/`)
 
@@ -151,7 +152,8 @@ tests/
 │   ├── conftest.py          # cache and connection stand-ins, raw book values
 │   ├── book_scraper/        # tests of src/book_scraper
 │   ├── launcher/            # tests of src/launcher
-│   └── test_alembic_config.py
+│   ├── test_alembic_config.py
+│   └── test_docstring_style.py
 ├── integration/             # marker `integration` is set by its conftest.py (which also starts the containers)
 │   ├── test_parser_html.py
 │   ├── test_database.py, test_migrations.py

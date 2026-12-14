@@ -23,12 +23,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
 - Этап 4. База данных и Alembic - `docs/archive/stage-4-alembic.md`.
 - Этап 5. Три режима запуска - `docs/archive/stage-5-run-modes.md`.
 - Этап 6. Тесты - `docs/archive/stage-6-tests.md`.
-
-## Этап 7. Документация в коде
-
-- [ ] 7.1 Утвердить формат двуязычного docstring по образцу пользователя.
-
-- [ ] 7.2 Привести docstring и комментарии во всех модулях к единому стилю, type hints везде.
+- Этап 7. Документация в коде - `docs/archive/stage-7-docstrings.md` (итоговые правила стиля - `docs/docstring-style.md`).
 
 ## Этап 8. CI/CD
 

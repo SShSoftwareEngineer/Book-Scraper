@@ -1,9 +1,6 @@
 """
 Database access: a connection per unit of work
 Доступ к базе данных: соединение на каждую единицу работы
-
-db_connection() -> context manager: opens a PostgreSQL connection, commits on success, rolls back on an error and
-   always closes it. The table itself is created by Alembic migrations (see migrations/), not by this code.
 """
 
 import contextlib
@@ -24,16 +21,16 @@ def db_connection() -> Iterator[Connection]:
     """
     Open a database connection for one unit of work: commit on success, rollback on an error, always close.
     A new connection per call is thread-safe (threads never share a cursor or a transaction) and it recovers by itself
-    after a database restart.
+    after a database restart. The tables are created by Alembic migrations (see migrations/), not by this code.
     Открывает соединение с БД на одну единицу работы: commit при успехе, rollback при ошибке, закрытие всегда.
     Новое соединение на каждый вызов потокобезопасно (потоки не делят курсор и транзакцию) и само восстанавливается
-    после перезапуска БД.
+    после перезапуска БД. Таблицы создают миграции Alembic (см. migrations/), а не этот код.
 
     Yields:
         connection: Open psycopg2 connection
-
     Raises:
         psycopg2.DatabaseError: If the connection, the work or the commit fails (the transaction is rolled back)
+        BaseException: Any error raised inside the `with` block is passed on after the rollback
     """
     connection = psycopg2.connect(
         dbname=db_settings.name, host=db_settings.host, port=db_settings.port,
