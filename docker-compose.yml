@@ -9,6 +9,11 @@
 #   4. scraper (one-shot) starts when the worker is healthy, scrapes once and exits / scraper (одноразовый) стартует,
 #      когда worker healthy, один раз скрейпит и выходит
 #
+# Two images are built: `base` (target runtime-base: migrate, celery_beat, flower; no browser) and `heavy` (target
+# runtime-heavy: celery_worker, scraper; with Chromium). Services of one image share it; they differ by `command`.
+# Собираются два образа: `base` (цель runtime-base: migrate, celery_beat, flower; без браузера) и `heavy` (цель
+# runtime-heavy: celery_worker, scraper; с Chromium). Сервисы одного образа используют его вместе; отличаются `command`.
+#
 # The containers run the code of the image (the project folder is NOT mounted), so after a change of the code rebuild:
 # `docker compose up -d --build` (`book-scraper-docker` does it). Only ./logs/docker is mounted (logs).
 # Контейнеры запускают код образа (папка проекта НЕ монтируется), поэтому после правки кода пересоберите образы:
@@ -117,15 +122,15 @@ services:
       - book-scraper-network
 
   # Database migrations (Alembic): a one-shot job, worker, beat and scraper start only after it has finished OK
-  # (it uses the image of the Beat: the same `runtime-base` target, no browser)
+  # (it uses the `base` image, like Beat and Flower: the `runtime-base` target, no browser)
   # Миграции БД (Alembic): одноразовое задание, worker, beat и scraper стартуют только после его успешного завершения
-  # (использует образ Beat: та же цель `runtime-base`, без браузера)
+  # (использует образ `base`, как Beat и Flower: цель `runtime-base`, без браузера)
   migrate:
     <<: *common-security
     build:
       context: .
       target: runtime-base
-    image: ${REGISTRY}/${IMAGE_NAME}:celery-beat
+    image: ${REGISTRY}/${IMAGE_NAME}/base:latest
     container_name: migrate-book-scraper
     command: alembic upgrade head
     env_file:
@@ -149,7 +154,7 @@ services:
     build:
       context: .
       target: runtime-heavy
-    image: ${REGISTRY}/${IMAGE_NAME}:celery-worker
+    image: ${REGISTRY}/${IMAGE_NAME}/heavy:latest
     container_name: celery-worker-book-scraper
     command: celery -A book_scraper.celery_app worker --loglevel=${LOG_LEVEL_WORKER} --concurrency=${WORKER_COUNT} --pool=threads --logfile=/app/logs/worker.log
     env_file:
@@ -185,7 +190,7 @@ services:
     build:
       context: .
       target: runtime-base
-    image: ${REGISTRY}/${IMAGE_NAME}:celery-beat
+    image: ${REGISTRY}/${IMAGE_NAME}/base:latest
     container_name: celery-beat-book-scraper
     command: celery -A book_scraper.celery_app beat --loglevel=${LOG_LEVEL_BEAT} --logfile=/app/logs/beat.log -s /tmp/celerybeat-schedule
     env_file:
@@ -213,7 +218,7 @@ services:
     build:
       context: .
       target: runtime-base
-    image: ${REGISTRY}/${IMAGE_NAME}:flower
+    image: ${REGISTRY}/${IMAGE_NAME}/base:latest
     container_name: flower-book-scraper
     command: celery -A book_scraper.celery_app flower --port=5555 --loglevel=${LOG_LEVEL_FLOWER}
     env_file:
@@ -241,7 +246,7 @@ services:
     build:
       context: .
       target: runtime-heavy
-    image: ${REGISTRY}/${IMAGE_NAME}:scraper
+    image: ${REGISTRY}/${IMAGE_NAME}/heavy:latest
     container_name: book-scraper-main
     command: book-scraper --loglevel=${LOG_LEVEL_SCRAPER} --logfile=/app/logs/scraper.log
     env_file:

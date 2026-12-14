@@ -1,0 +1,30 @@
+# Live-проверка вёрстки сайта (канарейка): отдельно от основного CI, чтобы не блокировать PR
+# Live check of the site markup (a canary): separate from the main CI so that it never blocks a PR
+name: Live site check
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Каждый понедельник в 06:00 UTC / Every Monday at 06:00 UTC
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python, Poetry and Chromium
+        uses: ./.github/actions/setup-python-poetry
+        with:
+          chromium: 'true'
+
+      # -rs: причины пропусков (например, сайт недоступен) видны в логе
+      # -rs: the reasons of skips (e.g. the site is unreachable) are visible in the log
+      - name: Run the live test
+        run: poetry run pytest -m live -rs

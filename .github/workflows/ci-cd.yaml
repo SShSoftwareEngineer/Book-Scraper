@@ -10,6 +10,15 @@ on:
   release:
     types: [ published ]
 
+# Новый push в PR отменяет устаревший прогон; прогоны main/release не отменяются (они публикуют образы)
+# A new push to a PR cancels the outdated run; runs of main/release are never cancelled (they publish the images)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
@@ -20,85 +29,167 @@ jobs:
   # -------------------------------------------------------------
   lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.14'
-
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          version: latest
-          virtualenvs-create: true
-          virtualenvs-in-project: true
-
-      - name: Cache Poetry venv
-        uses: actions/cache@v5
-        with:
-          path: .venv
-          key: ${{ runner.os }}-poetry-${{ hashFiles('**/poetry.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-poetry-
-
-      - name: Install dependencies
-        run: poetry install --no-interaction
+      - name: Set up Python and Poetry
+        uses: ./.github/actions/setup-python-poetry
 
       - name: Check Poetry lock
         run: poetry check --lock
 
       - name: Run Pylint
-        run: poetry run pylint .  # Укажите вашу директорию с кодом
+        run: poetry run pylint src tests migrations
 
       - name: Run MyPy
-        run: poetry run mypy .
+        run: poetry run mypy src tests migrations
 
   # -------------------------------------------------------------
-  # Job 2: Запуск Unit-тестов (Test)
+  # Job 2: Unit-тесты (без Docker и Chromium)
+  # Порог покрытия здесь не проверяется: его проверяет job coverage по объединённым данным
   # -------------------------------------------------------------
-  test:
-    needs: lint
+  unit:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Checkout code
         uses: actions/checkout@v5
 
-      - name: Set up Python
-        uses: actions/setup-python@v6
+      - name: Set up Python and Poetry
+        uses: ./.github/actions/setup-python-poetry
+
+      - name: Run unit tests with coverage
+        env:
+          COVERAGE_FILE: .coverage.unit
+        run: poetry run pytest --cov --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@v7
         with:
-          python-version: '3.14'
-
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          version: latest
-
-      - name: Cache Poetry venv
-        uses: actions/cache@v5
-        with:
-          path: .venv
-          key: ${{ runner.os }}-poetry-${{ hashFiles('**/poetry.lock') }}
-
-      - name: Install dependencies
-        run: poetry install --no-interaction
-
-      - name: Install Playwright Browsers
-        run: poetry run playwright install --with-deps chromium
-
-      - name: Run Pytest
-        run: poetry run pytest
+          name: coverage-unit
+          path: .coverage.unit
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
 
   # -------------------------------------------------------------
-  # Job 3: Сборка и Публикация Docker Image (Build & Push)
+  # Job 3: Integration-тесты (Chromium на раннере, Redis и PostgreSQL поднимает testcontainers)
+  # Тест миграций (upgrade, downgrade, upgrade) входит в этот набор
+  # -------------------------------------------------------------
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python, Poetry and Chromium
+        uses: ./.github/actions/setup-python-poetry
+        with:
+          chromium: 'true'
+
+      - name: Run integration tests with coverage
+        env:
+          COVERAGE_FILE: .coverage.integration
+        run: poetry run pytest -m integration --cov --cov-fail-under=0
+
+      - name: Upload coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-integration
+          path: .coverage.integration
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  # -------------------------------------------------------------
+  # Job 4: Сквозное покрытие unit + integration и проверка порога fail_under из pyproject.toml
+  # -------------------------------------------------------------
+  coverage:
+    needs: [ unit, integration ]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python and Poetry
+        uses: ./.github/actions/setup-python-poetry
+
+      - name: Download coverage data
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-*
+          merge-multiple: true
+
+      - name: Combine coverage data
+        run: poetry run coverage combine
+
+      - name: Write the coverage table to the job summary
+        run: |
+          echo "## Coverage (unit + integration)" >> "$GITHUB_STEP_SUMMARY"
+          poetry run coverage report --format=markdown --fail-under=0 >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the coverage threshold
+        run: poetry run coverage report
+
+  # -------------------------------------------------------------
+  # Job 5: Проверка сборки Docker-образов (без публикации): собирает обе цели Dockerfile и запускает быстрые проверки
+  # Кэш сборки общий с build-and-push (по одному scope на цель), поэтому публикация почти целиком идёт из кэша
+  # -------------------------------------------------------------
+  docker-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build base image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runtime-base
+          load: true
+          tags: book-scraper-check:base
+          cache-from: type=gha,scope=base
+          cache-to: type=gha,mode=max,scope=base
+
+      - name: Build heavy image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runtime-heavy
+          load: true
+          tags: book-scraper-check:heavy
+          cache-from: type=gha,scope=heavy
+          cache-to: type=gha,mode=max,scope=heavy
+
+      - name: Smoke test the images
+        run: |
+          for image in base heavy; do
+            docker run --rm "book-scraper-check:$image" book-scraper --help > /dev/null
+            docker run --rm "book-scraper-check:$image" alembic --version
+            test "$(docker run --rm "book-scraper-check:$image" id -u)" != 0
+          done
+          # heavy has the headless Chromium, base has no browser at all
+          docker run --rm book-scraper-check:heavy sh -c 'ls -d /ms-playwright/chromium_headless_shell-*'
+          ! docker run --rm book-scraper-check:base test -d /ms-playwright
+
+  # -------------------------------------------------------------
+  # Job 6: Сборка и Публикация Docker Image (Build & Push)
+  # Два образа: base (runtime-base) и heavy (runtime-heavy) под тегами latest (main), sha-<коммит> и версией release
   # -------------------------------------------------------------
   build-and-push:
-    needs: test
+    needs: [ lint, unit, integration, coverage, docker-build ]
     # Публикуем образы только при пуше в main или при создании Release
     if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'release'
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -120,56 +211,45 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Extract Docker metadata (tags, labels)
-        id: meta
+      # Теги: latest (только main/master), sha-<коммит> (каждая публикация), версия (только Release с тегом вида v1.2.3)
+      - name: Extract Docker metadata of the base image
+        id: meta_base
         uses: docker/metadata-action@v6
         with:
-          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}/base
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
-            type=semver,pattern={{version}}
             type=sha,format=short
+            type=semver,pattern={{version}}
 
-      - name: Build and push celery-worker
-        uses: docker/build-push-action@v7
+      - name: Extract Docker metadata of the heavy image
+        id: meta_heavy
+        uses: docker/metadata-action@v6
         with:
-          context: .
-          target: runtime-heavy
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:celery-worker
-          push: true
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}/heavy
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' }}
+            type=sha,format=short
+            type=semver,pattern={{version}}
 
-      - name: Build and push celery-beat
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          target: runtime-base
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:celery-beat
-          push: true
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push flower
+      - name: Build and push base (migrate, celery-beat, flower)
         uses: docker/build-push-action@v7
         with:
           context: .
           target: runtime-base
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:flower
           push: true
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta_base.outputs.tags }}
+          labels: ${{ steps.meta_base.outputs.labels }}
+          cache-from: type=gha,scope=base
+          cache-to: type=gha,mode=max,scope=base
 
-      - name: Build and push scraper
+      - name: Build and push heavy (celery-worker, scraper)
         uses: docker/build-push-action@v7
         with:
           context: .
           target: runtime-heavy
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_LC }}:scraper
           push: true
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: ${{ steps.meta_heavy.outputs.tags }}
+          labels: ${{ steps.meta_heavy.outputs.labels }}
+          cache-from: type=gha,scope=heavy
+          cache-to: type=gha,mode=max,scope=heavy
