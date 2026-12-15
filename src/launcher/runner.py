@@ -156,7 +156,8 @@ def print_result(exit_code: int) -> None:
     if exit_code == EXIT_OK:
         print(f'SCRAPER COMPLETED (exit code {exit_code})')
     else:
-        # 1 = failed, 2 = partial (see "Exit Codes" in the README) / 1 - сбой, 2 - частично (см. "Exit Codes" в README)
+        # 1 = failed, 2 = partial (see "Exit Codes" in docs/error-handling.md)
+        # 1 - сбой, 2 - частично (см. "Exit Codes" в docs/error-handling.md)
         print(f'SCRAPER FINISHED WITH PROBLEMS (exit code {exit_code}), see the log above')
     print(LINE)
 

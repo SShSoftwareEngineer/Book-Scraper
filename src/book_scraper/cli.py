@@ -450,8 +450,8 @@ def main() -> int:
     code, reasons = evaluate_run(listings, parsing, saved)
     log_run_result(code, reasons, parsing)
 
-    # Flower is published on a different host port in the Docker mode (see "Run Modes and Ports" in the README)
-    # В Docker-режиме Flower опубликован на другом порту хоста (см. «Run Modes and Ports» в README)
+    # Flower is published on a different host port in the Docker mode (see "Run Modes and Ports" in docs/run-modes.md)
+    # В Docker-режиме Flower опубликован на другом порту хоста (см. «Run Modes and Ports» в docs/run-modes.md)
     in_docker = Path('/.dockerenv').exists()
     logger.info('Monitoring tasks via Flower: http://localhost:%s',
                 docker_settings.flower_port if in_docker else flower_settings.port)
