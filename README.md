@@ -385,7 +385,7 @@ Details:
   fail until the worker is restarted. A pooled Chromium does not grow in memory: 100 books through one browser
   changed its memory by about 3 MB (about 130 MB in total), so there is no periodic browser restart.
 
-Who restores what (the "process manager" of the assignment is spread over three levels):
+Who restores what (process supervision is spread over three levels):
 
 | What fails | Who restores it |
 |---|---|
