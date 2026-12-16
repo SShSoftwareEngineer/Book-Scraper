@@ -19,7 +19,7 @@ poetry run pytest tests/unit/book_scraper/test_bulk_save_to_db.py::test_bulk_sav
 poetry run pylint src tests migrations  # CI runs this too
 poetry run mypy src tests migrations    # CI runs this too (python_version 3.14)
 
-cp .env.example .env                   # then fill in values (all keys are empty by default)
+cp .env.example .env                   # demo values that work as they are (set your own DB_PASSWORD)
 poetry run book-scraper-docker           # Docker: `docker compose up -d --build`, follows the `scraper` logs, exit code of its container, waits for the cache to drain, `docker compose stop` of what it started
 poetry run book-scraper-local            # local: Redis (redis-local container if none answers), migrations, worker+beat+flower, scraper, then stops what it started
 docker compose up -d --build           # full stack; `scraper` service runs `book-scraper` once

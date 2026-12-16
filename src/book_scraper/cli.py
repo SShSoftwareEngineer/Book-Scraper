@@ -464,7 +464,7 @@ def main() -> int:
             print(f'SCRAPING FINISHED WITH PROBLEMS (exit code {code}), see the log above')
         print('=' * 70)
         print('\nTo stop all services, run from your host:')
-        print('  docker-compose down')
+        print('  docker compose stop')
     logger.info('Scraper finished.')
     return code
 

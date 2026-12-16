@@ -1,209 +1,323 @@
-# 📚 Book Scraper — Distributed Web Scraping Pipeline
+# Book Scraper
 
-Professional-grade data extraction system demonstrating ETL principles, async processing, and distributed task queue architecture using Celery + Redis.
+Distributed scraper for [books.toscrape.com](https://books.toscrape.com): Playwright, Celery, Redis and PostgreSQL. It runs
+locally, in Docker Compose or in CI, and every run ends with a summary and an exit code.
 
-[![BookScraper CI/CD Pipeline](https://github.com/SShSoftwareEngineer/BookScraper/actions/workflows/ci-cd.yml/badge.svg)](https://github.com/SShSoftwareEngineer/BookScraper/actions)
+[![CI/CD](https://github.com/SShSoftwareEngineer/Book-Scraper/actions/workflows/ci-cd.yaml/badge.svg)](https://github.com/SShSoftwareEngineer/Book-Scraper/actions/workflows/ci-cd.yaml)
+[![Live site check](https://github.com/SShSoftwareEngineer/Book-Scraper/actions/workflows/live.yaml/badge.svg)](https://github.com/SShSoftwareEngineer/Book-Scraper/actions/workflows/live.yaml)
+![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
 
-## 🏗️ Architecture
+![Playwright](https://img.shields.io/badge/Playwright-2EAD33?logo=playwright&logoColor=white)
+![Celery](https://img.shields.io/badge/Celery-37814A?logo=celery&logoColor=white)
+![Redis](https://img.shields.io/badge/Redis-FF4438?logo=redis&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
+![Poetry](https://img.shields.io/badge/Poetry-60A5FA?logo=poetry&logoColor=white)
 
+**Contents:** [Features](#features) | [Architecture](#architecture) | [Quick Start](#quick-start) | [Demo](#demo) |
+[Docker images](#docker-images) | [Development](#development) | [Documentation](#documentation)
+
+<p align="center">
+  <img src="docs/images/flower-tasks.jpg" alt="Flower: history of the Celery tasks of one run" width="900">
+</p>
+
+## Features
+
+- **Playwright scraper.** Walks the listing pages (one listing or every category), takes every field of a book page,
+  including the whole "Product Information" table, and normalizes it into a typed pydantic model.
+- **Celery with a threads pool.** Every worker thread has its own Chromium. Temporary errors are retried, permanent ones
+  (404, unexpected page data) are not; a dead browser is replaced on the next task.
+- **Safe database writes.** Books go through a Redis cache and are written to PostgreSQL in batches with an upsert: the
+  newest scrape of a URL wins, a repeated run changes nothing, and one bad book does not lose its batch.
+- **Schema under Alembic.** Typed columns (`NUMERIC` prices, `SMALLINT` rating, `JSONB` for unknown fields) with
+  `NOT NULL` and `CHECK` rules.
+- **Three ways to run.** Docker Compose, a local mode (only Redis in Docker) and GitHub Actions, with launchers that
+  start and stop the services; the scraper exits with `0` (OK), `1` (failed) or `2` (partial).
+- **Hardened containers.** A non-root user, a read-only filesystem, healthchecks and a fixed start order.
+- **Tested.** Unit tests, integration tests (real Chromium, Redis and PostgreSQL in Docker), a live canary on the real
+  site; coverage about 95%.
+- **CI/CD.** Lint, tests and coverage gate, then two Docker images are published to GHCR.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    CLI["Scraper (CLI)"] -->|"1. parse_book x N"| Q
+    CLI -->|"3. collect_and_save"| Q
+    CLI -.->|"polls task states"| S
+    subgraph R["Redis"]
+        Q[("DB 0: broker<br/>task queue")]
+        S[("DB 1: results<br/>task states")]
+        C[("DB 2: cache<br/>book:task_id")]
+    end
+    Q --> W["Celery worker (threads)<br/>parse_book: Playwright"]
+    W -->|"2. book JSON"| C
+    W -.->|states| S
+    Q --> CS["collect_and_save<br/>scan book:*, split into batches"]
+    CS -->|"4. bulk_save_to_db(ids)"| Q
+    Q --> BS["bulk_save_to_db<br/>read cache, upsert, delete keys"]
+    C --> BS
+    BS --> DB[(PostgreSQL)]
+    Beat["Celery Beat<br/>safety net"] -.-> Q
 ```
-┌─────────────────────┐
-│  Main Scraper       │
-│  (URL extraction)   │
-└──────────┬──────────┘
-           │
-           ▼
-    ┌──────────────┐
-    │  Redis Queue │  (Task broker)
-    └──────┬───────┘
-           │
-    ┌──────▼────────────────────┐
-    │  Celery Workers × N       │
-    │  (async Playwright)       │
-    │  (parse books in parallel)│
-    └──────┬────────────────────┘
-           │
-           ▼
-    ┌──────────────┐
-    │  Redis Cache │  (intermediate storage)
-    └──────┬───────┘
-           │
-           ▼
-    ┌──────────────────────┐
-    │  collect_and_save    │  (scraper at the end;
-    │  (+ Celery Beat as   │   Beat as a safety net)
-    │   a safety net)      │
-    └──────┬───────────────┘
-           │
-           ▼
-    ┌──────────────────┐
-    │  PostgreSQL DB   │  (final storage)
-    └──────────────────┘
-```
 
-## ✨ Key Features
+1. The scraper walks the listing pages with Playwright and sends one `parse_book` task per book to the Celery queue.
+2. The worker threads scrape the pages and put every book into the Redis cache as JSON.
+3. When all parsing tasks have finished, the scraper starts `collect_and_save`. It scans the cache and hands the ids to
+   `bulk_save_to_db` in batches; that task validates the books, upserts them into PostgreSQL and deletes the cache keys.
+4. Celery Beat runs `collect_and_save` every minute as a safety net for books left in the cache (for example after a
+   crashed scraper). [Flower](https://flower.readthedocs.io) shows the workers and the tasks.
 
-- **Async Scraping** — Playwright + asyncio for parallel URL extraction
-- **Distributed Tasks** — Celery workers process parsing jobs in parallel
-- **Fault Tolerance** — Automatic retry logic, per-attempt task timeout
-- **Real-time Monitoring** — Flower UI for task tracking and worker status
-- **Production-Ready** — Docker multi-stage builds, health checks, logging
-- **Windows Compatible** — ProactorEventLoopPolicy for async subprocess handling
+One Redis server serves three logical databases: the broker (0), the task results (1) and the book cache (2). The
+reasons behind the design (threads pool, cache between parsing and writing, retries, browser recovery): [docs/architecture.md](docs/architecture.md).
 
-## 🛠️ Technology Stack
+## Quick Start
 
-| Component | Technology | Purpose |
-|-----------|-----------|---------|
-| **Scraping** | Playwright 1.59+ | Browser automation |
-| **Async** | asyncio, aiohttp | Non-blocking I/O |
-| **Task Queue** | Celery 5.4+ | Distributed task processing |
-| **Message Broker** | Redis 8.0+ | Task queue storage |
-| **Database** | PostgreSQL 17 | Persistent data storage |
-| **Monitoring** | Flower 2.0+ | Web UI for task tracking |
-| **Containerization** | Docker, docker-compose | Reproducible environments |
-| **Config** | Pydantic v2 | Type-safe settings |
+| Way to run | What runs where | What you need | Command |
+|---|---|---|---|
+| **Docker mode** | everything in Docker: Redis, PostgreSQL, migrations, worker, Beat, Flower, scraper | Docker | `docker compose up -d --build` |
+| **Local mode** | only Redis in Docker; PostgreSQL, worker, Beat, Flower and scraper on your machine | Docker, Python 3.14, Poetry, PostgreSQL, Chromium | `poetry run book-scraper-local` |
+| **CI/CD** | GitHub Actions: lint, tests, image build and publish | a GitHub fork or push access | runs by itself on a push and on a pull request |
 
-## 🚀 Quick Start
-
-### Local Mode (Poetry)
-
-Only Redis runs in Docker; PostgreSQL, the Celery services and the scraper run on the host.
-
-**Before the first run:** Docker Desktop (for Redis only), PostgreSQL on the host (`DB_*` in `.env`, port 5432 by
-default), `poetry install`, `poetry run playwright install chromium`, a filled `.env` (`cp .env.example .env`).
-
-**Run everything with the launcher** (from the project root):
+### Docker mode
 
 ```bash
+git clone https://github.com/SShSoftwareEngineer/Book-Scraper.git
+cd Book-Scraper
+cp .env.example .env                     # demo values, they work as they are
+mkdir -p logs/docker                     # PowerShell: New-Item -ItemType Directory -Force logs/docker
+docker compose up -d --build             # the first start builds the images, it takes a few minutes
+docker compose logs -f scraper           # the scraper runs once; the last lines are the run summary
+```
+
+To skip the build, download the published images first: run `docker compose pull`, then `docker compose up -d`.
+
+- Flower (workers and tasks): <http://localhost:5556>
+- The data: `docker exec -it postgres-book-scraper psql -U postgres -d book_scraper`, then `SELECT count(*) FROM books;`
+- Stop (the data stays in the volumes): `docker compose stop`
+
+The containers run the code of the images, so after changing the code run `docker compose up -d --build` again.
+
+### Local mode
+
+Needs PostgreSQL on your machine (`DB_*` in `.env`) and Chromium for Playwright:
+
+```bash
+poetry install
+poetry run playwright install chromium
+cp .env.example .env                     # then set DB_* to your PostgreSQL (the database DB_NAME must exist)
 poetry run book-scraper-local
-# the same without the console script (the file is src/launcher/local_run.py):
-poetry run python -m launcher.local_run
 ```
 
-The launcher starts Redis (in Docker), applies the migrations, starts the Celery worker, Beat and Flower, runs the scraper
-and stops what it started. Step by step, the exit codes and the run by parts: [docs/run-modes.md](docs/run-modes.md).
+### Launchers
 
-### Docker Mode (Docker Compose, full stack)
+`book-scraper-docker` and `book-scraper-local` do the whole run for you: they start the services in the right order, show
+the scraper log, wait until the cache is saved, stop what they started and exit with the exit code of the scraper
+(`0`, `1`, `2`; `130` on Ctrl+C). They need Python and Poetry; `poetry run book-scraper-docker` is the same Docker mode as
+`docker compose up -d --build`. Step by step, the ports of both modes and the run by parts: [docs/run-modes.md](docs/run-modes.md).
 
-Everything runs in containers: Redis, PostgreSQL, the database migrations (the one-shot `migrate` service), the Celery
-worker, Celery Beat, Flower and the scraper (the one-shot `scraper` service).
+## Demo
 
-**Before the first run:** Docker Desktop and a filled `.env` (`cp .env.example .env`; compose needs `REGISTRY`,
-`IMAGE_NAME` and the `DB_*`, `REDIS_*_DB`, `LOG_LEVEL_*` values). Poetry is needed only for the launcher command
-(`poetry install`); the first start builds the images, which can take a few minutes.
+A run in the categories mode takes about a minute. The settings of this one (in `.env`): `CRAWL_MODE=categories`,
+`CATEGORIES=Travel, Mystery, Classics, Science Fiction, Poetry`, `MAX_PAGE_PER_CATEGORY=1`. The scraper found 85 books in
+five categories, parsed them with three worker threads and saved them to PostgreSQL. While the stack runs, Flower shows
+the workers and every task (<http://localhost:5556> in the Docker mode):
 
-**Run everything with the launcher** (from the project root):
+<p align="center">
+  <img src="docs/images/flower-workers.jpg" alt="Flower: the Celery worker and the task counters" width="900">
+</p>
+
+A sample of the `books` table:
+
+```
+ title                              | category | price | rating | available
+------------------------------------+----------+-------+--------+-----------
+ Animal Farm                        | Classics | 57.22 |      3 |         4
+ Les Fleurs du Mal                  | Poetry   | 29.04 |      5 |         8
+ A Time of Torment (Charlie Parker  | Mystery  | 48.35 |      5 |        14
+ 1,000 Places to See Before You Die | Travel   | 26.08 |      5 |         1
+ Sharp Objects                      | Mystery  | 47.82 |      4 |        20
+```
+
+<details>
+<summary>Scraper log of the run (shortened)</summary>
+
+```
+[INFO] book_scraper.cli: Extracting book URLs...
+[INFO] book_scraper.cli: Crawl finished: 5 of 5 listing(s) read completely, 85 unique URLs (0 duplicates removed)
+[INFO] book_scraper.cli: Sending 85 parsing tasks to Celery workers...
+[INFO] book_scraper.cli: All 85 parsing tasks submitted to queue
+[INFO] book_scraper.cli: Progress: 1/85 parsing tasks finished (1 successful, 0 failed)
+...
+[INFO] book_scraper.cli: Progress: 85/85 parsing tasks finished (85 successful, 0 failed)
+[INFO] book_scraper.cli: Parsing complete: 85 successful, 0 failed, 0 not finished (of 85)
+[INFO] book_scraper.cli: Flushing remaining books to database...
+[INFO] book_scraper.cli: Database write complete: 1 successful, 0 failed, 0 not finished (of 1)
+[INFO] book_scraper.cli: Run result: OK (exit code 0), 85 book(s) parsed and saved
+```
+
+The worker log of the same run (`logs/docker/worker.log`) shows the batches of the database write:
+
+```
+bulk_save_to_db: Saved 50 new and 0 updated books to database (0 already up to date, 0 duplicates, 0 skipped)
+bulk_save_to_db: Saved 33 new and 0 updated books to database (0 already up to date, 0 duplicates, 0 skipped)
+bulk_save_to_db: Saved 2 new and 0 updated books to database (0 already up to date, 0 duplicates, 0 skipped)
+```
+
+</details>
+
+<details>
+<summary>SQL queries on the saved data</summary>
+
+Connect with `docker exec -it postgres-book-scraper psql -U postgres -d book_scraper`. The results below are from the run
+above, after it was repeated once.
+
+Books per category:
+
+```sql
+SELECT category, count(*) AS books FROM books GROUP BY category ORDER BY books DESC, category;
+```
+```
+    category     | books
+-----------------+-------
+ Mystery         |    20
+ Classics        |    19
+ Poetry          |    19
+ Science Fiction |    16
+ Travel          |    11
+```
+
+Average, lowest and highest price per category (prices are `NUMERIC`, so the arithmetic is exact):
+
+```sql
+SELECT category, round(avg(price), 2) AS avg_price, min(price) AS min_price, max(price) AS max_price
+FROM books GROUP BY category ORDER BY avg_price DESC;
+```
+```
+    category     | avg_price | min_price | max_price
+-----------------+-----------+-----------+-----------
+ Travel          |     39.79 |     23.21 |     56.88
+ Classics        |     36.55 |     14.82 |     58.63
+ Poetry          |     35.97 |     14.19 |     57.31
+ Science Fiction |     33.80 |     10.65 |     54.86
+ Mystery         |     32.79 |     10.69 |     59.48
+```
+
+The five cheapest books with the top rating:
+
+```sql
+SELECT title, category, price FROM books WHERE rating = 5 ORDER BY price, title LIMIT 5;
+```
+```
+                                  title                                   | category | price
+--------------------------------------------------------------------------+----------+-------
+ The Collected Poems of W.B. Yeats (The Collected Works of W.B. Yeats #1) | Poetry   | 15.42
+ Booked                                                                   | Poetry   | 17.49
+ What Happened on Beale Street (Secrets of the South Mysteries #2)        | Mystery  | 25.37
+ 1,000 Places to See Before You Die                                       | Travel   | 26.08
+ Les Fleurs du Mal                                                        | Poetry   | 29.04
+```
+
+Books per rating (the rating is a number from 1 to 5):
+
+```sql
+SELECT rating, count(*) AS books FROM books GROUP BY rating ORDER BY rating DESC;
+```
+```
+ rating | books
+--------+-------
+      5 |    11
+      4 |    21
+      3 |    13
+      2 |    20
+      1 |    20
+```
+
+A repeated run does not add rows: a known URL is updated only when the new scrape is newer, so after the second run the
+table still has 85 books and `scraped_at` has moved on (the worker log of the second run says `Saved 0 new and 50 updated
+books`, ...):
+
+```sql
+SELECT count(*) AS books, count(DISTINCT url) AS urls, max(scraped_at) AS last_scraped FROM books;
+```
+```
+ books | urls |         last_scraped
+-------+------+-------------------------------
+    85 |   85 | 2026-12-16 17:21:44.749939+00
+```
+
+</details>
+
+## Docker images
+
+CI builds two images and publishes them to GitHub Container Registry. The same names are used by `docker-compose.yml`.
+
+| Image | Contents | Used by |
+|---|---|---|
+| `ghcr.io/sshsoftwareengineer/book-scraper/base` | Python environment and the code | `migrate`, Celery Beat, Flower |
+| `ghcr.io/sshsoftwareengineer/book-scraper/heavy` | the same plus Chromium | Celery worker, scraper |
+
+Tags: `latest` (the `main` branch), `sha-<commit>` for every build on `main` and the version of a GitHub Release.
+Layers, sizes and the build cache rules: [docs/docker-images.md](docs/docker-images.md).
+
+## Development
 
 ```bash
-poetry run book-scraper-docker
-# the same without the console script (the file is src/launcher/docker_run.py):
-poetry run python -m launcher.docker_run
+poetry install                           # dependencies, including the dev group
+poetry run playwright install chromium
+poetry run pytest                        # unit tests: no Redis, PostgreSQL, browser or network needed
+poetry run pytest -m integration         # real Chromium, Redis and PostgreSQL in Docker (testcontainers)
+poetry run pytest -m live                # canary on the real site
+poetry run pylint src tests migrations
+poetry run mypy src tests migrations
 ```
 
-The order of the services, the run without the launcher, the host ports of both modes (the Docker mode has its own
-Redis, PostgreSQL and Flower, so the two modes can run at the same time) and CI/CD: [docs/run-modes.md](docs/run-modes.md).
+What each suite checks, what it needs and how coverage is measured: [docs/testing.md](docs/testing.md).
 
-## 📊 How It Works
+**CI** (`.github/workflows/ci-cd.yaml`): `lint`, `unit`, `integration` and `docker-build` run in parallel, `coverage`
+checks the threshold (95%), then `build-and-push` publishes the images. The live canary
+(`.github/workflows/live.yaml`) runs weekly and by hand, separately from the main pipeline.
 
-1. **URL Extraction Phase**
-   - `book_scraper.cli` extracts book URLs from website
-   - Uses async Playwright for fast parallel scraping
-   
-2. **Task Distribution Phase**
-   - Each URL becomes a Celery task
-   - Tasks pushed to Redis queue
-   - Workers pick up jobs (concurrency=3 by default)
+<p align="center">
+  <img src="docs/images/github-actions.jpg" alt="GitHub Actions: a successful run of the pipeline" width="900">
+</p>
 
-3. **Parsing Phase**
-   - 3 Celery worker threads process tasks in parallel
-   - Each thread runs async Playwright in isolated event loop
-   - Results cached in Redis
-   
-4. **Database Write Phase**
-   - At the end of its run the scraper calls `collect_and_save`, which batches the cached results, and waits for the
-     writes to finish: this is the main way to save the books and the only one that reports the result
-   - Celery Beat runs the same task every `COLLECT_INTERVAL` seconds (60 by default) as a **safety net**: it saves the
-     books left in the cache, e.g. after a crashed scraper. A tick that has not started within the interval is
-     dropped (`expires`), so ticks do not pile up behind the parsing tasks. It works where the worker and Beat run
-     all the time (Docker); the launchers wait for the cache to drain before stopping the services
-   - Writes to PostgreSQL with conflict handling (`ON CONFLICT (url) DO NOTHING`); the log shows how many books were
-     really inserted and how many were already in the database
-   - Cleanup from Redis cache
-   - Details: see [Saving Results to the Database](docs/architecture.md#saving-results-to-the-database)
+**Poetry is pinned by hand in two places**: `version:` of `snok/install-poetry` in
+`.github/actions/setup-python-poetry/action.yaml` (CI) and `pip install poetry==X` in the `builder` stage of the
+`Dockerfile` (the images). Both must equal the version in the first line of `poetry.lock` (`generated by Poetry X`).
+When you upgrade Poetry and regenerate the lock file, raise both in the same commit.
 
-## 🔍 Monitoring
+<details>
+<summary>Project structure</summary>
 
-### Flower Web UI
 ```
-http://localhost:5555    # local mode
-http://localhost:5556    # Docker mode
-```
-- Real-time task status
-- Worker availability
-- Task history and statistics
-- Rate limiting controls
-
-### PostgreSQL
-```bash
-# Connect to database
-docker exec postgres-book-scraper psql -U postgres -d book_scraper
-
-# Count saved books
-SELECT COUNT(*) FROM books;
+src/book_scraper/       the scraper
+  cli.py                entry point (book-scraper), run summary and exit codes
+  parsers.py            Playwright parsing, HTTP status classification
+  tasks.py              Celery tasks: parse_book, collect_and_save, bulk_save_to_db
+  models.py             pydantic Book model and normalization of the page data
+  db.py                 PostgreSQL connection per unit of work
+  celery_app.py         Celery configuration and the shared Redis cache client
+  config.py             settings from the environment (.env)
+  exceptions.py         permanent / temporary scraping errors
+  exit_codes.py         exit codes of the scraper and the launchers
+  _compat.py            Windows event loop setup (applied in __init__.py)
+src/launcher/           launchers of the run modes (local_run, docker_run, runner, redis_tools, compose, ports)
+migrations/, alembic.ini   database schema (Alembic)
+tests/                  unit, integration and live tests
+docs/                   reference documentation
+Dockerfile, docker-compose.yml   images and the Docker mode stack
+.github/                CI/CD workflows and the setup action
 ```
 
-## 📚 Documentation
+</details>
+
+## Documentation
 
 | File | What is in it |
 |------|---------------|
-| [docs/run-modes.md](docs/run-modes.md) | What the launchers do step by step, the order of the Docker stack, run without a launcher, host ports of both modes |
-| [docs/architecture.md](docs/architecture.md) | Windows compatibility, async + threads, saving results to the database, fault tolerance |
+| [docs/run-modes.md](docs/run-modes.md) | What the launchers do step by step, the order of the Docker stack, run by parts, host ports of both modes |
+| [docs/architecture.md](docs/architecture.md) | Windows compatibility, async and threads, saving results to the database, fault tolerance |
 | [docs/error-handling.md](docs/error-handling.md) | Permanent and temporary errors, database write errors, exit codes |
 | [docs/docker-images.md](docs/docker-images.md) | Layers and sizes of the images, the rules of the build cache |
 | [docs/testing.md](docs/testing.md) | How to run each test suite, what it needs, coverage, CI |
-
-## 📝 Project Structure
-
-```
-book-scraper/
-├── src/book_scraper/
-│   ├── cli.py               # Scraper entry point (book-scraper)
-│   ├── exit_codes.py        # Exit codes of the scraper and of the launchers
-│   ├── celery_app.py        # Celery configuration
-│   ├── tasks.py             # Celery task definitions
-│   ├── parsers.py           # Book parsing logic (async), HTTP status classification
-│   ├── exceptions.py        # Permanent / temporary scraping errors
-│   └── config.py            # Pydantic settings
-├── src/launcher/            # Launchers of the run modes
-│   ├── local_run.py         # Local mode (book-scraper-local)
-│   ├── docker_run.py        # Docker mode (book-scraper-docker)
-│   ├── runner.py            # What both launchers share: stop of what was started, console, result banner
-│   ├── redis_tools.py       # Redis check, waiting until the cache is empty
-│   ├── compose.py           # `docker compose` calls with hints for errors
-│   └── ports.py             # Check of the host ports
-├── tests/                   # Tests: unit / integration / live (see docs/testing.md)
-├── docs/                    # run-modes, architecture, error-handling, docker-images, testing
-├── pyproject.toml           # Poetry dependencies
-├── Dockerfile               # Multi-stage build (the image contains the code, no project folder mount)
-├── docker-compose.yml       # Docker mode stack (services, order of start, healthchecks)
-├── .env.example             # Environment template
-└── logs/                    # Application logs (logs/local/ - local mode, logs/docker/ - Docker mode)
-```
-
-## 🧪 Testing
-
-```bash
-poetry run pytest                 # unit tests (default), no Redis / PostgreSQL / browser / network needed
-poetry run pytest -m integration  # real Chromium (playwright install chromium) + Redis/PostgreSQL in Docker containers
-poetry run pytest -m live         # canary on the real site (needs Chromium and internet access)
-```
-
-What every suite checks, what it needs, coverage and troubleshooting: [docs/testing.md](docs/testing.md).
-
-## 📄 License
-
-MIT License — See LICENSE file
-
----
-
-**Built for portfolio demonstration of distributed systems, ETL pipelines, and async Python.**
