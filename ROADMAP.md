@@ -115,12 +115,30 @@ PostgreSQL) с тремя рабочими способами запуска: л
   дал `Saved 0 new and 50 updated`, число строк осталось 85. Текст баннера в `cli.py`: `docker-compose down` заменён на
   `docker compose stop` (как в README и у лаунчеров). Раздел Roadmap и License - в 9.3.
 
-- [ ] 9.3 Добавить `LICENSE` (MIT), короткие команды (`Makefile` или аналог), раздел Roadmap и раздел License в README,
+- [x] 9.3 Добавить `LICENSE` (MIT), короткие команды (`Makefile`), раздел Roadmap и раздел License в README,
   бейдж лицензии, поле `license` в `pyproject.toml`. Решения пользователя: имя владельца копирайта - `s.shypulin`
   (как в e-mail репозитория и «везде»); репозиторий остаётся публичным; нигде в репозитории (README, `docs/`,
-  `CLAUDE.md`, архивы) не упоминаем происхождение проекта и исходное задание. Остаётся решить: поле
-  `authors` в `pyproject.toml` сейчас `Common` и `shypulin@ukr.net`; привести к `s.shypulin` и e-mail из git
-  (`s.shypulin@gmail.com`) или убрать e-mail.
+  `CLAUDE.md`, архивы) не упоминаем происхождение проекта и исходное задание.
+  Решение пользователя (все пункты приняты): (1) `LICENSE` - стандартный текст MIT, `Copyright (c) 2026 s.shypulin`;
+  (2) короткие команды - `Makefile` с простыми рецептами: одна команда в строке, без `&&`, `[ -f ]`, `cp`, чтобы цели
+  работали в `cmd.exe`, PowerShell и `sh` на любом GNU make; цели `help`, `install`, `test`, `test-integration`,
+  `lint`, `check`, `up`, `stop`, `run-docker`, `run-local`; в README оговорка: нужен GNU make (на Windows
+  `winget install GnuWin32.Make` или `choco install make`; если в PATH другой `make`, например от Delphi, вызывать
+  полным путём или поставить GNU выше в PATH), команды из раздела Development остаются альтернативой; проверка в
+  Linux-контейнере (`make -n`, `make help`), потому что GNU make на машине пользователя нет (отклонён вариант
+  poethepoet: новая dev-зависимость и правка `poetry.lock`); (3) `pyproject.toml`: `license = "MIT"`,
+  `authors` = `s.shypulin` и `s.shypulin@gmail.com` (адрес уже в каждом коммите); `license-files` не нужен: Poetry сам
+  берёт `LICENSE` (проверено сборкой wheel), а явный глоб в `Dockerfile` давал бы предупреждение, потому что туда
+  `LICENSE` не копируется; после правки `poetry check --lock`; (4) бейдж лицензии - статический `License: MIT` в ряду статусных бейджей;
+  (5) раздел Roadmap в README - короткий, на английском, только идеи из «Перспективных решений» (SQLAlchemy поверх
+  Alembic, разбор HTML на Python); (6) раздел License - одна строка со ссылкой на `LICENSE`; порядок разделов:
+  Development, Documentation, Roadmap, License; строка Contents обновляется.
+  **Результат:** созданы `LICENSE` (MIT, `s.shypulin`), `Makefile` (10 целей, одна простая команда в строке; в контейнере
+  Alpine с GNU make 4.4.1 проверены `make help` и `make -n` для всех целей) и `.gitattributes` (`Makefile text eol=lf`:
+  CRLF ломает рецепты под `sh`; файл добавлен сверх плана, он нужен из-за `core.autocrlf=true` на Windows);
+  `pyproject.toml`: `license`, `authors`; в README бейдж лицензии, абзац про `make` в Development, разделы Roadmap и
+  License, обновлён Contents; в `CLAUDE.md` строка про `make help` и правила для Makefile. Проверено: `poetry check
+  --lock` (lock не менялся), wheel содержит `LICENSE`, ссылки README и `docs/` целы, `pytest` 322 passed.
 
 - [ ] 9.4 Русская версия `docs/README.ru.md`: перевод короткого README из 9.2 (без перевода `docs/`). Решение
   пользователя: из английского README на неё не ссылаемся. Относительные ссылки внутри получат префикс `../`. В

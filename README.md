@@ -6,6 +6,7 @@ locally, in Docker Compose or in CI, and every run ends with a summary and an ex
 [![CI/CD](https://github.com/SShSoftwareEngineer/Book-Scraper/actions/workflows/ci-cd.yaml/badge.svg)](https://github.com/SShSoftwareEngineer/Book-Scraper/actions/workflows/ci-cd.yaml)
 [![Live site check](https://github.com/SShSoftwareEngineer/Book-Scraper/actions/workflows/live.yaml/badge.svg)](https://github.com/SShSoftwareEngineer/Book-Scraper/actions/workflows/live.yaml)
 ![Python](https://img.shields.io/badge/Python-3.14-3776AB?logo=python&logoColor=white)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ![Playwright](https://img.shields.io/badge/Playwright-2EAD33?logo=playwright&logoColor=white)
 ![Celery](https://img.shields.io/badge/Celery-37814A?logo=celery&logoColor=white)
@@ -15,7 +16,8 @@ locally, in Docker Compose or in CI, and every run ends with a summary and an ex
 ![Poetry](https://img.shields.io/badge/Poetry-60A5FA?logo=poetry&logoColor=white)
 
 **Contents:** [Features](#features) | [Architecture](#architecture) | [Quick Start](#quick-start) | [Demo](#demo) |
-[Docker images](#docker-images) | [Development](#development) | [Documentation](#documentation)
+[Docker images](#docker-images) | [Development](#development) | [Documentation](#documentation) |
+[Roadmap](#roadmap) | [License](#license)
 
 <p align="center">
   <img src="docs/images/flower-tasks.jpg" alt="Flower: history of the Celery tasks of one run" width="900">
@@ -272,6 +274,11 @@ poetry run pylint src tests migrations
 poetry run mypy src tests migrations
 ```
 
+The same commands are available as short ones: `make help` lists them (`make install`, `make test`, `make lint`,
+`make check`, `make up`, ...). They need GNU make; on Windows install it with `winget install GnuWin32.Make` or
+`choco install make`. If another `make` comes first in your `PATH` (for example the one from Delphi), call GNU make by
+its full path or move it up in `PATH`. Without make the commands above do the same.
+
 What each suite checks, what it needs and how coverage is measured: [docs/testing.md](docs/testing.md).
 
 **CI** (`.github/workflows/ci-cd.yaml`): `lint`, `unit`, `integration` and `docker-build` run in parallel, `coverage`
@@ -321,3 +328,16 @@ Dockerfile, docker-compose.yml   images and the Docker mode stack
 | [docs/error-handling.md](docs/error-handling.md) | Permanent and temporary errors, database write errors, exit codes |
 | [docs/docker-images.md](docs/docker-images.md) | Layers and sizes of the images, the rules of the build cache |
 | [docs/testing.md](docs/testing.md) | How to run each test suite, what it needs, coverage, CI |
+
+## Roadmap
+
+Ideas that are not done yet:
+
+- **SQLAlchemy.** Replace raw `psycopg2` with SQLAlchemy on top of Alembic: models next to the schema, generated
+  migrations, easier tests. The cost is a rewrite of `bulk_save_to_db`, where the bulk upsert gets harder.
+- **HTML parsing in Python.** Take `page.content()` and parse it with a plain function on `beautifulsoup4` instead of
+  JavaScript inside the browser, so the parser can be tested without Chromium.
+
+## License
+
+Released under the [MIT License](LICENSE).

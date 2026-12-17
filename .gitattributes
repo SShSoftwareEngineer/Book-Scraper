@@ -1,0 +1,2 @@
+# A Makefile must keep LF line endings: CRLF breaks the recipes under sh.
+Makefile text eol=lf
