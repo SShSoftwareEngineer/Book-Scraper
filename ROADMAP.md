@@ -157,7 +157,7 @@ PostgreSQL) с тремя рабочими способами запуска: л
   проверены ссылки и якоря (`links ok`); в `CLAUDE.md` (Plan and document maintenance) добавлено правило синхронизации.
   Диаграмма Mermaid в русской версии не отрисована здесь: посмотреть её нужно на GitHub.
 
-- [ ] 9.5 Раздел About этого репозитория на GitHub (решение пользователя: обновить): description (до 350 символов),
+- [x] 9.5 Раздел About этого репозитория на GitHub (решение пользователя: обновить): description (до 350 символов),
   website (если есть что указать), topics. Это настройки на GitHub, не файлы: текст предлагаю я, меняет пользователь.
   Делается после 9.2, чтобы совпадало с README.
   Решение пользователя: (1) description (английский, 256 символов, главное в первых ~150): `Distributed scraper for
@@ -167,9 +167,13 @@ PostgreSQL) с тремя рабочими способами запуска: л
   `playwright`, `celery`, `redis`, `postgresql`, `docker`, `docker-compose`, `alembic`, `github-actions`, `pytest`,
   `poetry`, `pydantic`; (4) галочки About: включить Packages (образы GHCR), Releases и Deployments пока выключить;
   (5) картинка social preview 1280x640 (`docs/images/social-preview.png`, скриншот Flower и название проекта),
-  пользователь загружает её сам в Settings → General → Social preview. Пункт (2) Website (GitHub Pages или пусто;
-  рекомендация Claude: пусто, Pages не делать) ждёт ответа пользователя; Releases вынесены в 9.9 (галочку Releases
-  включить после него).
+  пользователь загружает её сам в Settings → General → Social preview. Пункт (2) Website: пусто, GitHub Pages не делаем (отдельный лендинг стал бы
+  третьей копией README); Releases вынесены в 9.9 (галочку Releases включить после него).
+  **Результат:** пользователь применил настройки на GitHub, Claude проверил через `gh api`: description совпадает с
+  утверждённым текстом, 14 topics на месте, Website пуст, загружена своя картинка social preview
+  (`usesCustomOpenGraphImage: true`); галочка Packages включена (через API не проверяется). Строка «MIT license» в
+  панели появится после слияния этапа в `main`.
+
 
 - [ ] 9.6 Текст для профиля GitHub `SShSoftwareEngineer/README.md` (отдельный репозиторий, не этот; в этом репозитории
   его нет). Черновик пишется в `Notes/` (в git не попадает), пользователь переносит его сам. Делается после 9.3, чтобы
