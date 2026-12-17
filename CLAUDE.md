@@ -97,6 +97,10 @@ How to run each suite and what it needs: `docs/testing.md` (keep it in sync when
 - All `*.md` files may be updated without asking.
 - `README.md` is the short entry page; the reference text lives in `docs/` (`run-modes.md`, `architecture.md`,
   `error-handling.md`, `docker-images.md`, `testing.md`). Change the matching file when the behaviour changes.
+- `docs/README.ru.md` is the Russian translation of the short `README.md` only (not of `docs/`); the English README
+  does not link to it. When `README.md` changes, update the translation in the same change (same structure, commands, SQL
+  and logs stay in English; links to files of `docs/` have no prefix, links to the repository root and `.github/` start
+  with `../`, images are `images/...`).
 - `ROADMAP.md` is the working plan only; completed work moves to `docs/archive/` (archives may use their own numbering).
 - The plan structure may vary: the project has had steps, stages and blocks with letter and number numbering and a
   varying number of levels and items. Do not assume a fixed scheme; follow the current `ROADMAP.md`.
