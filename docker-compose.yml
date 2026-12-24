@@ -238,9 +238,9 @@ services:
     restart: unless-stopped
 
   # Main Scraper: a one-shot job, it starts together with the stack (when the worker is healthy), runs once and exits;
-  # its exit code is the result of the run (0 / 1 / 2, see "Exit Codes" in the README)
+  # its exit code is the result of the run (0 / 1 / 2, see "Exit Codes" in docs/error-handling.md)
   # Основной скрейпер: одноразовое задание, стартует вместе со стеком (когда worker healthy), один раз работает и
-  # завершается; его код возврата - результат запуска (0 / 1 / 2, см. «Exit Codes» в README)
+  # завершается; его код возврата - результат запуска (0 / 1 / 2, см. «Exit Codes» в docs/error-handling.md)
   scraper:
     <<: *common-security
     build:

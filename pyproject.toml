@@ -2,8 +2,9 @@
 name = "book-scraper"
 version = "0.1.0"
 description = "Book scraper with Celery + Redis + Playwright"
+license = "MIT"
 authors = [
-    { name = "Common", email = "shypulin@ukr.net" }
+    { name = "s.shypulin", email = "s.shypulin@gmail.com" }
 ]
 requires-python = ">=3.14,<4.0"
 

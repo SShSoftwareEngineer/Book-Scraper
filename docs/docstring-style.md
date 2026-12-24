@@ -61,7 +61,6 @@ Database access: a connection per unit of work
 # Seconds to wait for a connection / Секунды ожидания соединения
 CONNECT_TIMEOUT = 10
 
-
 def bulk_save_to_db(task_ids: list[str]) -> dict:
     """
     Validate cached books and upsert them into the database
@@ -69,10 +68,8 @@ def bulk_save_to_db(task_ids: list[str]) -> dict:
 
     Args:
         task_ids: Celery task ids whose `book:<id>` cache keys are saved
-
     Returns:
         Number of saved books and the skipped ones
-
     Raises:
         DatabaseError: If the write fails (the books stay in the cache)
     """
